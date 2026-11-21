@@ -4,6 +4,8 @@ import { calendarApi, recipesApi, mealsApi, plannerApi, PlannerStatus } from '..
 import { CombinedCalendarItem, Recipe } from '../../types';
 import {
   getMonthDays,
+  getMonthRange,
+  parseDate,
   formatDate,
   isSameDayUtil,
   isSameMonthUtil,
@@ -18,6 +20,7 @@ const Calendar: React.FC = () => {
   const location = useLocation();
   const [currentDate, setCurrentDate] = useState(new Date());
   const [calendarItems, setCalendarItems] = useState<CombinedCalendarItem[]>([]);
+  const [clearing, setClearing] = useState(false);
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [showMealModal, setShowMealModal] = useState(false);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
@@ -252,6 +255,31 @@ const Calendar: React.FC = () => {
     }
   };
 
+  // Only this month's own days, not the neighbouring-month days at the grid's edges.
+  const { start: monthStart, end: monthEnd } = getMonthRange(currentDate);
+  const monthMeals = calendarItems.filter(
+    (item) => item.type === 'meal' && isSameMonthUtil(parseDate(item.date), currentDate)
+  );
+
+  const handleClearMonth = async () => {
+    const ok = window.confirm(
+      `Remove all ${monthMeals.length} meal${monthMeals.length === 1 ? '' : 's'} planned for ${formatDate(currentDate, 'MMMM yyyy')}? ` +
+        "Your grocery list won't change. This can't be undone."
+    );
+    if (!ok) return;
+    setClearing(true);
+    try {
+      const res = await mealsApi.clearRange(formatDate(monthStart), formatDate(monthEnd));
+      showNotification('success', `Removed ${res.data.deleted} meal${res.data.deleted === 1 ? '' : 's'}`);
+      await loadCalendarData();
+    } catch (error) {
+      console.error('Error clearing month:', error);
+      showNotification('error', "Couldn't clear this month. Check your connection and try again.");
+    } finally {
+      setClearing(false);
+    }
+  };
+
   return (
     <div className={styles.container}>
       {notification && (
@@ -261,7 +289,20 @@ const Calendar: React.FC = () => {
       )}
 
       <header className={styles.pageHeader}>
-        <h1>{formatDate(currentDate, 'MMMM yyyy')}</h1>
+        <div>
+          <h1>{formatDate(currentDate, 'MMMM yyyy')}</h1>
+          <p className={styles.subtitle}>
+            {monthMeals.length} meal{monthMeals.length === 1 ? '' : 's'} planned
+            {monthMeals.length > 0 && (
+              <>
+                {' · '}
+                <button type="button" className={styles.clearLink} onClick={handleClearMonth} disabled={clearing}>
+                  {clearing ? 'Clearing…' : 'Clear month'}
+                </button>
+              </>
+            )}
+          </p>
+        </div>
         <div className={styles.headerTools}>
         <ViewToggle current="month" />
         <div className={styles.monthNav}>

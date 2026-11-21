@@ -23,6 +23,13 @@ types.setTypeParser(types.builtins.NUMERIC, (value: string) => parseFloat(value)
 // exact integers in JS. Nothing in this schema can approach that.
 types.setTypeParser(types.builtins.INT8, (value: string) => parseInt(value, 10));
 
+// DATE columns (meal_date, expiration_date, ...) are calendar days, not
+// instants. By default pg turns them into a JS Date at the server's midnight,
+// which serializes as "2026-11-03T00:00:00.000Z"; a phone in a US time zone
+// reads that as the evening of Nov 2, so every meal showed a day early.
+// Returning the plain "YYYY-MM-DD" text keeps a date the same day everywhere.
+types.setTypeParser(types.builtins.DATE, (value: string) => value);
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
 });

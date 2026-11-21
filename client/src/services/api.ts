@@ -222,6 +222,9 @@ export const mealsApi = {
   update: (id: number, meal: Partial<ScheduledMeal>) =>
     api.put<ScheduledMeal>(`/meals/${id}`, meal),
   delete: (id: number) => api.delete(`/meals/${id}`),
+  /** Remove every planned meal between two dates (inclusive). Max 62 days. */
+  clearRange: (startDate: string, endDate: string) =>
+    api.delete<{ deleted: number }>('/meals', { params: { start_date: startDate, end_date: endDate } }),
   getPortions: (scheduledMealId: number) =>
     api.get<MealPortion[]>(`/meals/portions/${scheduledMealId}`),
 };

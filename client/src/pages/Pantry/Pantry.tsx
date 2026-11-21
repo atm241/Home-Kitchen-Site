@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { pantryApi, ingredientsApi, groceryApi, recipesApi, recommendationsApi, receiptsApi, RecipeRecommendation, ParsedReceiptItem, UseItUpResult } from '../../services/api';
 import { PantryItem, Ingredient } from '../../types';
-import { getWeekStartDate } from '../../utils/dateUtils';
+import { getWeekStartDate, parseDate } from '../../utils/dateUtils';
 import BarcodeScanner from '../../components/BarcodeScanner/BarcodeScanner';
 import Icon from '../../components/Icon/Icon';
 import styles from './Pantry.module.css';
@@ -24,8 +24,10 @@ const fetchSuggestedExpiry = async (name: string, category?: string): Promise<st
   }
 };
 
+// Expiry dates are calendar days ("2026-11-25"); parseDate reads them as local
+// midnight, where new Date() would read UTC midnight and show the day before.
 const formatExpiry = (iso: string) => {
-  const d = new Date(iso);
+  const d = parseDate(iso);
   const opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
   if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
   return d.toLocaleDateString(undefined, opts);
@@ -34,7 +36,7 @@ const formatExpiry = (iso: string) => {
 const getExpiryStatus = (expiration_date?: string): 'expired' | 'soon' | null => {
   if (!expiration_date) return null;
   const now = new Date();
-  const exp = new Date(expiration_date);
+  const exp = parseDate(expiration_date);
   const diffDays = Math.floor((exp.getTime() - now.getTime()) / 86400000);
   if (diffDays < 0) return 'expired';
   if (diffDays <= 5) return 'soon';

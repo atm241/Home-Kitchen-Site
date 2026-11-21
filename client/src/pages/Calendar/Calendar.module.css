@@ -18,6 +18,33 @@
   margin: 0;
 }
 
+.subtitle {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* "Clear month" sits inline in the subtitle: findable, but quieter than the toolbar. */
+.clearLink {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--danger);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.clearLink:hover {
+  text-decoration: underline;
+}
+
+.clearLink:disabled {
+  color: var(--muted);
+  cursor: default;
+  text-decoration: none;
+}
+
 .headerTools {
   display: flex;
   flex-wrap: wrap;

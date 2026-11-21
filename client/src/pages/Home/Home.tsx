@@ -37,6 +37,7 @@ const Home: React.FC = () => {
   const [showReceipt, setShowReceipt] = useState(false);
   const [weekItems, setWeekItems] = useState<CombinedCalendarItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [clearing, setClearing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [monthlyBudget, setMonthlyBudget] = useState<MonthlyBudget | null>(null);
   const [useItUp, setUseItUp] = useState<UseItUpResult | null>(null);
@@ -104,6 +105,25 @@ const Home: React.FC = () => {
     }
   };
 
+  const handleClearWeek = async () => {
+    const range = `${formatDate(weekDays[0], 'MMM d')} – ${formatDate(weekDays[6], 'MMM d')}`;
+    const ok = window.confirm(
+      `Remove all ${meals.length} meal${meals.length === 1 ? '' : 's'} planned for ${range}? ` +
+        "Your grocery list won't change. This can't be undone."
+    );
+    if (!ok) return;
+    setClearing(true);
+    try {
+      await mealsApi.clearRange(weekStartDate, weekEndDate);
+      await loadWeek();
+    } catch (error) {
+      console.error('Error clearing week:', error);
+      setLoadError("Couldn't clear this week. Check your connection and try again.");
+    } finally {
+      setClearing(false);
+    }
+  };
+
   if (loading) {
     return <div className={styles.loading}>Loading…</div>;
   }
@@ -127,6 +147,14 @@ const Home: React.FC = () => {
           <p className={styles.subtitle}>
             {formatDate(weekDays[0], 'MMM d')} – {formatDate(weekDays[6], 'MMM d')} · {meals.length} meal{meals.length === 1 ? '' : 's'} planned
             {plannedDays > 0 && <> across {plannedDays} day{plannedDays === 1 ? '' : 's'}</>}
+            {meals.length > 0 && (
+              <>
+                {' · '}
+                <button type="button" className={styles.clearLink} onClick={handleClearWeek} disabled={clearing}>
+                  {clearing ? 'Clearing…' : 'Clear week'}
+                </button>
+              </>
+            )}
           </p>
         </div>
         <div className={styles.toolbar}>

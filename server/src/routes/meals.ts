@@ -153,6 +153,41 @@ router.put('/:id', async (req: Request, res: Response) => {
   }
 });
 
+// Clear every planned meal in a date range: "Clear week" and "Clear month"
+// on the Plan page. Both dates are required and the range is capped, so a
+// missing or mistyped parameter can never wipe the whole plan. Calendar
+// events that aren't meals are left alone.
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_CLEAR_DAYS = 62;
+
+router.delete('/', async (req: Request, res: Response) => {
+  try {
+    const start = String(req.query.start_date || '');
+    const end = String(req.query.end_date || '');
+    if (!DATE_RE.test(start) || !DATE_RE.test(end)) {
+      return res.status(400).json({ error: 'start_date and end_date (YYYY-MM-DD) are required' });
+    }
+    const days = (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000 + 1;
+    if (!Number.isFinite(days) || days < 1) {
+      return res.status(400).json({ error: 'end_date must be on or after start_date' });
+    }
+    if (days > MAX_CLEAR_DAYS) {
+      return res.status(400).json({ error: `You can clear at most ${MAX_CLEAR_DAYS} days at a time` });
+    }
+
+    const result = await pool.query(
+      `DELETE FROM scheduled_meals
+       WHERE household_id = $1 AND meal_date BETWEEN $2 AND $3
+       RETURNING id`,
+      [req.householdId, start, end]
+    );
+    res.json({ deleted: result.rowCount ?? 0 });
+  } catch (error) {
+    console.error('Error clearing meals:', error);
+    res.status(500).json({ error: 'Failed to clear meals' });
+  }
+});
+
 // Delete scheduled meal
 router.delete('/:id', async (req: Request, res: Response) => {
   try {
