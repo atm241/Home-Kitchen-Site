@@ -12,11 +12,12 @@
 // every function here reports "not configured" and the app hides the feature.
 import axios, { AxiosError } from 'axios';
 import pool from '../config/database';
+import { shoppingTerm } from './shoppingTerm';
 
 // Read per call (not at import) so tests can point it at a local fake server.
 const api = () => process.env.KROGER_API_BASE || 'https://api.kroger.com/v1';
 const CACHE_DAYS = 3;
-const CONCURRENCY = 4;
+const CONCURRENCY = 6;
 
 const http = axios.create({
   timeout: 10000,
@@ -126,11 +127,29 @@ function stem(word: string): string {
 /**
  * Pick the first result (Kroger's own relevance order) that has a price and
  * whose description mentions every word of the search, so "salt" doesn't
- * match salted chips. Falls back to the first priced result.
+ * match salted chips. Failing that, every word but a leading qualifier
+ * ("dry vermouth" may match "vermouth"). Otherwise no match: Kroger's top
+ * result for an unmatched search can be anything ("dry vermouth" returned
+ * martini olives), and no price beats a wrong one.
  */
+// Store departments that never hold a recipe ingredient. A product only in
+// these is skipped: "white wine" once matched stemless wine glasses
+// (Kitchen) and "neutral oil" a lip oil (Beauty).
+const NON_FOOD = new Set([
+  'beauty', 'kitchen', 'home', 'household', 'cleaning products', 'cleaning', 'personal care',
+  'health', 'health & beauty', 'pet care', 'pet', 'baby', 'electronics', 'office', 'apparel',
+  'garden', 'party', 'toys', 'christmas', 'halloween', 'easter', 'valentine\'s day', 'seasonal',
+]);
+
+function isFood(product: any): boolean {
+  const categories: string[] = (product.categories || []).map((c: string) => String(c).toLowerCase());
+  return categories.length === 0 || categories.some((c) => !NON_FOOD.has(c));
+}
+
 function bestProduct(term: string, products: any[]): PriceMatch | null {
   const words = term.split(' ').map(stem).filter((w) => w.length > 1);
   const priced = products
+    .filter(isFood)
     .map((p) => {
       const item = (p.items || []).find((i: any) => Number(i?.price?.regular) > 0);
       if (!item) return null;
@@ -146,15 +165,52 @@ function bestProduct(term: string, products: any[]): PriceMatch | null {
       } as PriceMatch;
     })
     .filter((p): p is PriceMatch => p !== null);
-  const relevant = priced.find((p) => {
-    const desc = p.description.toLowerCase();
-    return words.every((w) => desc.includes(w));
-  });
-  return relevant || priced[0] || null;
+  // Among products that contain every required word, prefer the closest
+  // name: fewest extra words once the brand is ignored ("Green Onions" over
+  // "Green Onions BBQ Bag", "Garlic" over "Garlic Powder"). Ties keep
+  // Kroger's own relevance order.
+  const extraWords = (desc: string, required: string[]) =>
+    desc.toLowerCase().replace(/^[^®™]*[®™]/, '').split(/[^a-z0-9]+/).filter(Boolean)
+      .filter((w) => !required.some((r) => w.startsWith(r))).length;
+  const matches = (required: string[]) => {
+    const candidates = priced.filter((p) => {
+      const desc = p.description.toLowerCase();
+      return required.every((w) => desc.includes(w)) && isTheProduct(desc, required[required.length - 1]);
+    });
+    if (candidates.length === 0) return undefined;
+    return candidates.reduce((best, p) =>
+      extraWords(p.description, required) < extraWords(best.description, required) ? p : best);
+  };
+  // Then drop leading describing words one at a time ("full fat coconut
+  // milk" -> "coconut milk"), but a 3+ word term never shrinks below two
+  // words, so "low sodium soy sauce" can't become just "sauce".
+  const minWords = words.length >= 3 ? 2 : 1;
+  for (let drop = 0; words.length - drop >= minWords; drop++) {
+    const found = matches(words.slice(drop));
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * False when the searched item is only a flavor or side in the product:
+ * "Martini Olives Marinated in Vermouth", "Shrimp & Grits With ... Scallions".
+ * A "with" right after the brand is fine ("Private Selection® with Potato
+ * Gnocchi"), so a leading brand ending in ® or ™ is ignored.
+ */
+function isTheProduct(desc: string, headWord: string): boolean {
+  const at = desc.indexOf(headWord);
+  if (at < 0) return false;
+  const before = desc
+    .slice(0, at)
+    .replace(/^[^®™]*[®™]/, '')
+    .trim()
+    .replace(/^with\b/, '');
+  return !/\b(with|marinated|topped|flavou?red|stuffed|filled|seasoned with|in a)\b|\s&\s/.test(` ${before} `);
 }
 
 async function lookupPrice(locationId: string, name: string): Promise<PriceMatch | null> {
-  const term = searchTerm(name);
+  const term = searchTerm(shoppingTerm(name));
   if (term.replace(/\s/g, '').length < 3) return null;
 
   const cached = await pool.query(
@@ -175,12 +231,18 @@ async function lookupPrice(locationId: string, name: string): Promise<PriceMatch
     };
   }
 
-  const data = await get<{ data: any[] }>('/products', {
-    'filter.term': term,
-    'filter.locationId': locationId,
-    'filter.limit': '10',
-  });
-  const match = bestProduct(term, data.data || []);
+  const search = async (q: string) =>
+    (await get<{ data: any[] }>('/products', {
+      'filter.term': q,
+      'filter.locationId': locationId,
+      'filter.limit': '10',
+    })).data || [];
+  let products = await search(term);
+  // A long term can find nothing at all ("ground sweet paprika"); one retry
+  // without the leading word ("sweet paprika") costs a call only on misses.
+  const termWords = term.split(' ');
+  if (products.length === 0 && termWords.length >= 3) products = await search(termWords.slice(1).join(' '));
+  const match = bestProduct(term, products);
 
   // Cache misses too, so an item Kroger doesn't carry isn't re-searched on
   // every page load. price holds the regular price; promo_price the sale.
@@ -227,6 +289,7 @@ export async function priceItems(
         // the whole estimate. It isn't cached, so the next load retries it.
         failures++;
         firstError = firstError ?? error;
+        console.warn(`Kroger lookup failed for "${items[i].name}":`, (error as Error).message);
         results[i] = { ...items[i], match: null };
       }
     }

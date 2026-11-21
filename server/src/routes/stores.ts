@@ -69,7 +69,7 @@ router.delete('/mine', async (req: Request, res: Response) => {
 });
 
 // Estimated cost of what's still unchecked on this week's list: one package
-// of the best-matching product per item, at the household's store. A rough
+// of each distinct best-matching product, at the household's store. A rough
 // guide for staying on budget, not a quote — package sizes rarely line up
 // with recipe amounts.
 router.get('/estimate', async (req: Request, res: Response) => {
@@ -86,7 +86,14 @@ router.get('/estimate', async (req: Request, res: Response) => {
       [req.householdId, week]
     );
     const priced = await priceItems(store.locationId, list.rows);
-    const total = priced.reduce((sum, item) => sum + (item.match?.price ?? 0), 0);
+    // One package per distinct product: two recipes that both list honey
+    // still mean one jar, so duplicates on the list count once.
+    const seen = new Set<string>();
+    const total = priced.reduce((sum, item) => {
+      if (!item.match || seen.has(item.match.productId)) return sum;
+      seen.add(item.match.productId);
+      return sum + item.match.price;
+    }, 0);
     res.json({
       store,
       total: Math.round(total * 100) / 100,

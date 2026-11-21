@@ -18,6 +18,21 @@ const PRODUCTS: Record<string, unknown[]> = {
     { productId: '3', description: 'Fresh Strawberries', items: [{ price: { regular: 4.99, promo: 2.99 }, size: '1 lb' }] },
   ],
   lemons: [{ productId: '4', description: 'Lemons', items: [{ price: { regular: 0.79, promo: 0 }, size: '1 ct' }] }],
+  // Kroger returns something for most searches; this must not be used as a match.
+  'dry vermouth': [{ productId: '5', description: 'Mezzetta Spanish Queen Martini Olives', items: [{ price: { regular: 7.49, promo: 0 }, size: '10 oz' }] }],
+  garlic: [{ productId: '6', description: 'Fresh Garlic', items: [{ price: { regular: 0.69, promo: 0 }, size: '1 ct' }] }],
+  'green onions': [
+    { productId: '7', description: "Dolly Parton's Shrimp & Grits With Cheese Topping & Green Onions", items: [{ price: { regular: 4.49, promo: 0 }, size: '11 oz' }] },
+    { productId: '8', description: 'Green Onions', items: [{ price: { regular: 0.99, promo: 0 }, size: '1 bunch' }] },
+  ],
+  'sweet paprika': [
+    { productId: '10', description: 'McCormick® Sweet Paprika Seasoning Blend Jar', items: [{ price: { regular: 5.49, promo: 0 }, size: '2 oz' }] },
+    { productId: '11', description: 'Kroger® Sweet Paprika', items: [{ price: { regular: 2.49, promo: 0 }, size: '2 oz' }] },
+  ],
+  'dry white wine': [
+    { productId: '12', description: 'Dash of That™ Stemless White Wine Glasses', categories: ['Kitchen'], items: [{ price: { regular: 9.99, promo: 0 }, size: '4 ct' }] },
+  ],
+  'potato gnocchi': [{ productId: '9', description: 'Private Selection® with Potato Italian Gnocchi', items: [{ price: { regular: 1.99, promo: 0 }, size: '16 oz' }] }],
 };
 
 let server: Server;
@@ -83,6 +98,34 @@ describe('krogerService', () => {
     expect(second[1].match).toMatchObject({ price: 2.99, regularPrice: 4.99 });
   });
 
+  it('cleans recipe text before searching, and never prices a product that does not match', async () => {
+    const [garlic, vermouth] = await priceItems(LOCATION, [
+      { id: 1, name: 'to 10 cloves garlic, peeled' },
+      { id: 2, name: 'dry vermouth' },
+    ]);
+    expect(garlic.match).toMatchObject({ description: 'Fresh Garlic', price: 0.69 });
+    expect(vermouth.match).toBeNull();
+  });
+
+  it('retries a long search that finds nothing, and prefers the closest product name', async () => {
+    const [paprika] = await priceItems(LOCATION, [{ id: 1, name: 'ground sweet or smoked paprika' }]);
+    expect(paprika.match).toMatchObject({ description: 'Kroger® Sweet Paprika', price: 2.49 });
+  });
+
+  it('never prices a non-food product', async () => {
+    const [wine] = await priceItems(LOCATION, [{ id: 1, name: 'dry white wine or broth' }]);
+    expect(wine.match).toBeNull();
+  });
+
+  it('skips products where the item is only a flavor or topping', async () => {
+    const [scallions, gnocchi] = await priceItems(LOCATION, [
+      { id: 1, name: 'scallions, thinly sliced' },
+      { id: 2, name: '(12- to 18-ounce) package shelf-stable potato gnocchi' },
+    ]);
+    expect(scallions.match).toMatchObject({ description: 'Green Onions', price: 0.99 });
+    expect(gnocchi.match).toMatchObject({ price: 1.99 });
+  });
+
   it('reports rejected credentials plainly', async () => {
     process.env.KROGER_CLIENT_SECRET = 'wrong';
     resetKrogerToken();
@@ -105,6 +148,8 @@ describe('/api/stores', () => {
     await user.api.post('/api/grocery').send({ ingredient_name: 'strawberries', quantity: 1, unit: 'unit', week_start_date: week });
     const lemons = await user.api.post('/api/grocery').send({ ingredient_name: 'lemons', quantity: 3, unit: 'unit', week_start_date: week });
     await user.api.post('/api/grocery').send({ ingredient_name: 'kosher salt', quantity: 1, unit: 'unit', week_start_date: week });
+    // A second line for the same product (from another recipe) is one jar, not two.
+    await user.api.post('/api/grocery').send({ ingredient_name: 'kosher salt, plus more to taste', quantity: 1, unit: 'unit', week_start_date: week });
 
     let estimate = (await user.api.get(`/api/stores/estimate?week_start_date=${week}`)).body;
     expect(estimate.store.name).toBe("Smith's Sugar House");
