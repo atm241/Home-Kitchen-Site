@@ -83,3 +83,17 @@ describe('calendar dates', () => {
     expect(pantry.body.expiration_date).toBe('2026-12-01');
   });
 });
+
+describe('calendar calories', () => {
+  it('reports the recipe\'s per-serving calories, however many servings are planned', async () => {
+    const user = await signUp();
+    const recipe = await user.api.post('/api/recipes').send({
+      name: 'Per-serving check', servings: 4, calories: 600,
+      ingredients: [{ name: 'pasta', quantity: 1, unit: 'pound' }],
+    });
+    await plan(user, recipe.body.id, '2026-11-18');
+    await user.api.post('/api/meals').send({ recipe_id: recipe.body.id, meal_date: '2026-11-19', meal_type: 'dinner', servings: 6 });
+    const items = (await user.api.get('/api/calendar/combined?start_date=2026-11-18&end_date=2026-11-19')).body;
+    expect(items.map((i: { calories: number }) => i.calories)).toEqual([600, 600]);
+  });
+});

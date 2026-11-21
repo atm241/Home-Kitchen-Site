@@ -241,7 +241,7 @@ const Home: React.FC = () => {
                             <span className={styles.mealMeta}>
                               {[
                                 item.servings ? `${item.servings} serving${item.servings > 1 ? 's' : ''}` : '',
-                                item.calories ? `${item.calories} cal` : '',
+                                item.calories ? `${item.calories} cal each` : '',
                               ].filter(Boolean).join(' · ')}
                             </span>
                           )}

@@ -61,11 +61,12 @@ router.get('/combined', async (req: Request, res: Response) => {
         sm.servings,
         sm.notes,
         sm.recipe_id,
-        CASE
-          WHEN r.calories IS NOT NULL AND r.servings > 0
-          THEN ROUND((r.calories::numeric / r.servings) * sm.servings)::int
-          ELSE NULL
-        END as calories
+        -- recipes.calories is already PER SERVING (importers store it that
+        -- way, and the recipe page labels it so). Dividing it by the recipe's
+        -- servings made every meal look a quarter to a half its real size.
+        -- Per serving is also what one person eats, which is what the daily
+        -- calorie goal measures, however many servings are cooked.
+        r.calories as calories
       FROM scheduled_meals sm
       JOIN recipes r ON sm.recipe_id = r.id
       WHERE sm.household_id = $1${extraWhere.replace(/date/g, 'sm.meal_date')}
