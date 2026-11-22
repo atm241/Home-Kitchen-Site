@@ -1,8 +1,10 @@
 // Real ingredient lines from imported recipes, and what a store search needs.
 import { describe, it, expect } from 'vitest';
-import { shoppingTerm } from '../src/services/shoppingTerm';
+import { displayName, shoppingTerm } from '../src/services/shoppingTerm';
 
 const CASES: Array<[string, string]> = [
+  ['low-sodium chicken or vegetable stock', 'low sodium chicken stock'],
+  ['large fresh thyme branches or ½ teaspoon dried thyme', 'thyme'],
   ['garlic cloves, finely chopped (about ⅓ cup)', 'garlic'],
   ['red-pepper flakes, plus more for serving', 'crushed red pepper'],
   ['(8-oz.) boneless, skinless chicken breasts, cut into 1" pieces', 'skinless chicken breasts'],
@@ -66,5 +68,19 @@ const CASES: Array<[string, string]> = [
 describe('shoppingTerm', () => {
   it.each(CASES)('%s  ->  %s', (raw, expected) => {
     expect(shoppingTerm(raw)).toBe(expected);
+  });
+});
+
+describe('displayName', () => {
+  it.each([
+    ['c. heavy cream', 'Heavy cream'],
+    ['3 garlic cloves, minced', 'Garlic'],
+    ['freshly grated Parmesan or pecorino (2 ounces)', 'Parmesan'],
+    ['Greek Yogurt', 'Greek Yogurt'],
+    ['half-and-half', 'Half-and-half'],
+    ['honey', 'Honey'],
+    ['water', 'Water'],
+  ])('%s  ->  %s', (raw, expected) => {
+    expect(displayName(raw)).toBe(expected);
   });
 });

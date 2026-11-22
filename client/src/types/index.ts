@@ -130,6 +130,8 @@ export interface GroceryItem {
   id: number;
   ingredient_id: number;
   ingredient_name: string;
+  /** Tidy name for the list ("Heavy cream"); ingredient_name is the recipe's full line. */
+  display_name?: string;
   category?: string;
   quantity?: number;
   unit?: string;

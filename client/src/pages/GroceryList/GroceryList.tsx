@@ -9,18 +9,59 @@ import styles from './GroceryList.module.css';
 
 const UNITS = ['unit', 'cup', 'tablespoon', 'teaspoon', 'ounce', 'pound', 'gram', 'kilogram', 'liter', 'milliliter'];
 
-const groupByCategory = (items: GroceryItem[]) =>
-  items.reduce((acc, item) => {
-    const category = item.category || 'Other';
-    if (!acc[category]) acc[category] = [];
-    acc[category].push(item);
-    return acc;
-  }, {} as Record<string, GroceryItem[]>);
+// One line on the list per thing to buy. Two recipes that both want garlic
+// ("garlic cloves, minced" and "3 garlic cloves") show as a single "Garlic"
+// row; checking it off or removing it covers every line it stands for.
+interface ListRow {
+  key: string;
+  name: string;
+  /** The recipes' own lines, shown on hover. */
+  detail: string;
+  qty: string;
+  items: GroceryItem[];
+  is_purchased: boolean;
+}
 
-const formatQty = (item: GroceryItem) => {
-  // Imports sometimes leave quantity 0 (e.g. "salt and pepper to taste") — show nothing.
-  if (!(Number(item.quantity) > 0)) return '';
-  return [item.quantity, item.unit && item.unit !== 'unit' ? item.unit : ''].filter(Boolean).join(' ');
+const roundQty = (n: number) => String(Math.round(n * 100) / 100);
+
+// Same-unit amounts are added up; different units are listed ("1 cup + 2 tablespoon").
+const combineQty = (items: GroceryItem[]) => {
+  const byUnit = new Map<string, number>();
+  for (const item of items) {
+    const q = Number(item.quantity);
+    // Imports sometimes leave quantity 0 (e.g. "salt and pepper to taste") — show nothing.
+    if (!(q > 0)) continue;
+    const unit = item.unit && item.unit !== 'unit' ? item.unit : '';
+    byUnit.set(unit, (byUnit.get(unit) || 0) + q);
+  }
+  return Array.from(byUnit, ([unit, q]) => [roundQty(q), unit].filter(Boolean).join(' ')).join(' + ');
+};
+
+const groupByCategory = (items: GroceryItem[]) => {
+  const byCategory: Record<string, Map<string, GroceryItem[]>> = {};
+  for (const item of items) {
+    const category = item.category || 'Other';
+    // Case and a plural don't make a different item ("Carrot" / "carrots").
+    const key = (item.display_name || item.ingredient_name).toLowerCase().replace(/oes$/, 'o').replace(/s$/, '');
+    const rows = (byCategory[category] ??= new Map());
+    rows.set(key, [...(rows.get(key) || []), item]);
+  }
+  const result: Record<string, ListRow[]> = {};
+  for (const [category, rows] of Object.entries(byCategory)) {
+    result[category] = Array.from(rows, ([key, group]) => {
+      const name = group[0].display_name || group[0].ingredient_name;
+      const lines = Array.from(new Set(group.map((i) => i.ingredient_name)));
+      return {
+        key: `${category}:${key}`,
+        name,
+        detail: lines.length === 1 && lines[0] === name ? '' : lines.join('\n'),
+        qty: combineQty(group),
+        items: group,
+        is_purchased: group.every((i) => i.is_purchased),
+      };
+    });
+  }
+  return result;
 };
 
 const GroceryList: React.FC = () => {
@@ -162,6 +203,16 @@ const GroceryList: React.FC = () => {
     }
   };
 
+  // A row can stand for several list lines; update the ones that differ.
+  const handleToggleRow = (row: ListRow) => {
+    const next = !row.is_purchased;
+    row.items.filter((i) => i.is_purchased !== next).forEach((i) => handleTogglePurchased(i.id, next));
+  };
+
+  const handleDeleteRow = (row: ListRow) => {
+    row.items.forEach((i) => handleDeleteItem(i.id));
+  };
+
   const handleClearList = async () => {
     if (!window.confirm('Clear the whole grocery list?')) return;
     try {
@@ -200,9 +251,9 @@ const GroceryList: React.FC = () => {
     const lines: string[] = ['Grocery list'];
     for (const [category, items] of Object.entries(groupedItems)) {
       lines.push('', `${category}:`);
-      for (const item of items) {
-        const check = item.is_purchased ? '✓' : '○';
-        lines.push(`  ${check} ${[formatQty(item), item.ingredient_name].filter(Boolean).join(' ')}`);
+      for (const row of items) {
+        const check = row.is_purchased ? '✓' : '○';
+        lines.push(`  ${check} ${[row.qty, row.name].filter(Boolean).join(' ')}`);
       }
     }
     const text = lines.join('\n');
@@ -225,11 +276,13 @@ const GroceryList: React.FC = () => {
     return <div className={styles.loading}>Loading grocery list…</div>;
   }
 
-  const total = groceryItems.length;
-  const progress = total > 0 ? (purchasedCount / total) * 100 : 0;
+  const rows = Object.values(groupedItems).flat();
+  const total = rows.length;
+  const checkedRows = rows.filter((r) => r.is_purchased).length;
+  const progress = total > 0 ? (checkedRows / total) * 100 : 0;
 
   if (shoppingMode) {
-    const remaining = total - purchasedCount;
+    const remaining = total - checkedRows;
     return (
       <div className={styles.shoppingOverlay}>
         <div className={styles.shoppingTopBar}>
@@ -255,18 +308,19 @@ const GroceryList: React.FC = () => {
             return (
               <section key={category} className={styles.shoppingCategory}>
                 <h2 className={styles.categoryTitle}>{category}</h2>
-                {sorted.map((item) => (
+                {sorted.map((row) => (
                   <button
-                    key={item.id}
-                    className={`${styles.shoppingItem} ${item.is_purchased ? styles.checked : ''}`}
-                    onClick={() => handleTogglePurchased(item.id, !item.is_purchased)}
-                    aria-pressed={item.is_purchased}
+                    key={row.key}
+                    className={`${styles.shoppingItem} ${row.is_purchased ? styles.checked : ''}`}
+                    onClick={() => handleToggleRow(row)}
+                    aria-pressed={row.is_purchased}
+                    title={row.detail || undefined}
                   >
                     <span className={styles.checkCircle}>
-                      {item.is_purchased && <Icon name="check" size={16} strokeWidth={3} />}
+                      {row.is_purchased && <Icon name="check" size={16} strokeWidth={3} />}
                     </span>
-                    <span className={styles.shoppingItemName}>{item.ingredient_name}</span>
-                    {formatQty(item) && <span className={styles.shoppingItemQty}>{formatQty(item)}</span>}
+                    <span className={styles.shoppingItemName}>{row.name}</span>
+                    {row.qty && <span className={styles.shoppingItemQty}>{row.qty}</span>}
                   </button>
                 ))}
               </section>
@@ -361,7 +415,7 @@ const GroceryList: React.FC = () => {
         <div className={styles.progressStrip}>
           <div className={styles.progressInfo}>
             <span className={styles.progressText}>
-              <strong>{purchasedCount}</strong> of {total} checked off
+              <strong>{checkedRows}</strong> of {total} checked off
             </span>
             <div className={styles.progressBar}>
               <div className={styles.progressFill} style={{ width: `${progress}%` }} />
@@ -401,25 +455,26 @@ const GroceryList: React.FC = () => {
                 <span className={styles.categoryCount}>{items.length}</span>
               </h2>
               <ul className={styles.itemsList}>
-                {items.map((item) => (
-                  <li key={item.id} className={`${styles.item} ${item.is_purchased ? styles.checked : ''}`}>
-                    <button
-                      className={styles.checkCircle}
-                      onClick={() => handleTogglePurchased(item.id, !item.is_purchased)}
-                      aria-pressed={item.is_purchased}
-                      aria-label={`${item.is_purchased ? 'Uncheck' : 'Check off'} ${item.ingredient_name}`}
-                    >
-                      {item.is_purchased && <Icon name="check" size={14} strokeWidth={3} />}
-                    </button>
-                    <div className={styles.itemMain}>
-                      <div className={styles.itemName}>{item.ingredient_name}</div>
-                      {(() => {
-                        const qty = formatQty(item);
-                        const store = item.is_purchased ? undefined : priceById.get(item.id);
-                        if (!qty && !store?.price) return null;
-                        return (
+                {items.map((row) => {
+                  // The store estimate counts each product once, so a merged row shows its first priced line.
+                  const store = row.is_purchased
+                    ? undefined
+                    : row.items.map((i) => priceById.get(i.id)).find((p) => p?.price != null);
+                  return (
+                    <li key={row.key} className={`${styles.item} ${row.is_purchased ? styles.checked : ''}`}>
+                      <button
+                        className={styles.checkCircle}
+                        onClick={() => handleToggleRow(row)}
+                        aria-pressed={row.is_purchased}
+                        aria-label={`${row.is_purchased ? 'Uncheck' : 'Check off'} ${row.name}`}
+                      >
+                        {row.is_purchased && <Icon name="check" size={14} strokeWidth={3} />}
+                      </button>
+                      <div className={styles.itemMain}>
+                        <div className={styles.itemName} title={row.detail || undefined}>{row.name}</div>
+                        {(row.qty || store?.price != null) && (
                           <div className={styles.itemMeta}>
-                            {qty && <span>{qty}</span>}
+                            {row.qty && <span>{row.qty}</span>}
                             {store?.price != null && (
                               <span title={[store.product, store.size].filter(Boolean).join(' · ')}>
                                 ~${store.price.toFixed(2)}
@@ -428,19 +483,19 @@ const GroceryList: React.FC = () => {
                               </span>
                             )}
                           </div>
-                        );
-                      })()}
-                    </div>
-                    <button
-                      onClick={() => handleDeleteItem(item.id)}
-                      className={styles.iconAction}
-                      aria-label={`Remove ${item.ingredient_name}`}
-                      title="Remove"
-                    >
-                      <Icon name="x" size={16} />
-                    </button>
-                  </li>
-                ))}
+                        )}
+                      </div>
+                      <button
+                        onClick={() => handleDeleteRow(row)}
+                        className={styles.iconAction}
+                        aria-label={`Remove ${row.name}`}
+                        title="Remove"
+                      >
+                        <Icon name="x" size={16} />
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           ))}

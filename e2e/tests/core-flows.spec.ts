@@ -33,6 +33,21 @@ test('grocery items can be added and checked off', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Uncheck oat milk' })).toBeVisible();
 });
 
+test('recipe lines for the same thing show as one tidy row', async ({ page }) => {
+  await signUpViaUi(page);
+  await page.goto('/grocery');
+  for (const line of ['garlic cloves, minced', 'large garlic cloves, thinly sliced']) {
+    await page.getByLabel('Item name').fill(line);
+    await page.getByLabel('Item name').press('Enter');
+    await expect(page.getByLabel('Item name')).toHaveValue('');
+  }
+  const garlic = page.getByRole('button', { name: 'Check off Garlic', exact: true });
+  await expect(garlic).toHaveCount(1);
+  await garlic.click();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Uncheck Garlic', exact: true })).toBeVisible();
+});
+
 test('logging out and back in keeps your data', async ({ page }) => {
   const email = await signUpViaUi(page);
   await addRecipeViaUi(page, 'E2E Keep Me', 'salt');

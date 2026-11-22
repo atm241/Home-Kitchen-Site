@@ -64,6 +64,12 @@ const ADJECTIVES = new Set([
   'light', 'dark', 'ground', 'whole', 'low-sodium', 'unsalted', 'salted', 'plain', 'regular',
 ]);
 
+// Nouns an "A or B" can share: in "low-sodium chicken or vegetable stock" the
+// first option is chicken stock, not chicken.
+const SHARED_NOUNS = new Set([
+  'broth', 'stock', 'oil', 'vinegar', 'sauce', 'paste', 'cheese', 'milk', 'juice', 'flour', 'sugar',
+]);
+
 // Things on a list that aren't bought at the store.
 const NOT_BOUGHT = new Set(['water', 'ice', 'hot water', 'boiling water', 'cold water', 'ice water']);
 
@@ -103,7 +109,7 @@ export function shoppingTerm(raw: string): string {
   text = segments.find((s) => words(s).some((w) => !QUALIFIERS.has(w) && !PREP.has(w) && !AMOUNT.test(w) && !UNIT.test(w))) ?? '';
 
   // "sprigs of thyme" / "zest" / "juice of": what you buy is the herb or fruit.
-  text = text.replace(/\b(sprigs?|leaves|zest)\b/g, ' ').replace(/\bof\b/g, ' ');
+  text = text.replace(/\b(sprigs?|branch(es)?|leaves|zest)\b/g, ' ').replace(/\bof\b/g, ' ');
 
   const all = words(text);
   let list = all.filter((w, i) => !PREP.has(w) || (KEEP_BEFORE[w] ?? []).includes(all[i + 1]));
@@ -130,8 +136,11 @@ export function shoppingTerm(raw: string): string {
     const first = strip(list.slice(0, or));
     const second = strip(list.slice(or + 1));
     const differentNoun = second[second.length - 1] !== first[first.length - 1];
+    const sharedNoun = second[second.length - 1];
     if (first.length > 1 && ADJECTIVES.has(first[first.length - 1]) && second.length >= 2) {
-      list = [...first, second[second.length - 1]];
+      list = [...first, sharedNoun];
+    } else if (first.length > 1 && second.length >= 2 && SHARED_NOUNS.has(sharedNoun) && !first.some((w) => SHARED_NOUNS.has(w))) {
+      list = [...first, sharedNoun];
     } else {
       const useSecond = first.length === 0 ||
         (second.length >= 2 && differentNoun && (first.length === 1 || second.length > first.length));
@@ -143,4 +152,18 @@ export function shoppingTerm(raw: string): string {
   const term = list.join(' ').replace(/-/g, ' ').replace(/[^a-z0-9' ]/g, ' ').replace(/\s+/g, ' ').trim();
   if (NOT_BOUGHT.has(term)) return '';
   return STORE_NAMES[term] ?? term;
+}
+
+/**
+ * A tidy name to show on the grocery list: "c. heavy cream" -> "Heavy cream".
+ * A name that is already clean keeps the household's own spelling ("Greek
+ * Yogurt"), and anything the cleanup can't use (like "water") is shown as
+ * written; either way the first letter is capitalized so the list reads evenly.
+ */
+export function displayName(raw: string): string {
+  const original = (raw || '').trim();
+  const term = shoppingTerm(original);
+  const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+  if (!term || term === original.toLowerCase().replace(/-/g, ' ')) return capitalized(original);
+  return capitalized(term);
 }

@@ -7,6 +7,14 @@ import { findIngredientCombos } from '../services/ingredientRecommender';
 import { createPantrySignature } from '../utils/pantrySignature';
 import { cacheExpiry } from '../utils/recommendationCache';
 import { getExpirationDate } from '../services/shelfLife';
+import { displayName } from '../services/shoppingTerm';
+
+// Each row also carries display_name, a tidy name for the list ("c. heavy
+// cream" -> "Heavy cream"). ingredient_name stays the recipe's full line.
+const withDisplayName = <T extends { ingredient_name: string }>(row: T) => ({
+  ...row,
+  display_name: displayName(row.ingredient_name),
+});
 
 const router = express.Router();
 
@@ -28,7 +36,7 @@ router.get('/', async (req: Request, res: Response) => {
       ORDER BY i.category, i.name
     `, [week_start_date, req.householdId]);
 
-    res.json(result.rows);
+    res.json(result.rows.map(withDisplayName));
   } catch (error) {
     console.error('Error fetching grocery list:', error);
     res.status(500).json({ error: 'Failed to fetch grocery list' });
@@ -140,7 +148,7 @@ router.post('/generate', async (req: Request, res: Response) => {
       ORDER BY i.category, i.name
     `, [week_start_date, householdId]);
 
-    res.json(generatedList.rows);
+    res.json(generatedList.rows.map(withDisplayName));
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Error generating grocery list:', error);
@@ -210,7 +218,7 @@ router.post('/', async (req: Request, res: Response) => {
       WHERE gl.id = $1
     `, [groceryItemResult.rows[0].id]);
 
-    res.status(201).json(result.rows[0]);
+    res.status(201).json(withDisplayName(result.rows[0]));
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Error adding grocery item:', error);
@@ -315,7 +323,7 @@ router.post('/from-recipe', async (req: Request, res: Response) => {
         ORDER BY i.category, i.name
       `, [addedItems]);
 
-      res.status(201).json(result.rows);
+      res.status(201).json(result.rows.map(withDisplayName));
     } else {
       res.status(201).json([]);
     }

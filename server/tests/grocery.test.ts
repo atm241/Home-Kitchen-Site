@@ -34,4 +34,16 @@ describe('grocery list', () => {
     list = (await user.api.get(`/api/grocery?week_start_date=${WEEK_START}`)).body;
     expect(list.find((i: { id: number }) => i.id === added.body.id)).toBeUndefined();
   });
+
+  it('gives each item a tidy display name and keeps the recipe line', async () => {
+    const user = await signUp();
+    const cream = await user.api.post('/api/grocery').send({ ingredient_name: 'c. heavy cream', quantity: 1, unit: 'cup', week_start_date: WEEK_START });
+    expect(cream.body).toMatchObject({ ingredient_name: 'c. heavy cream', display_name: 'Heavy cream' });
+    await user.api.post('/api/grocery').send({ ingredient_name: 'Greek Yogurt', quantity: 1, unit: 'unit', week_start_date: WEEK_START });
+
+    const list = (await user.api.get(`/api/grocery?week_start_date=${WEEK_START}`)).body;
+    const names = Object.fromEntries(list.map((i: { ingredient_name: string; display_name: string }) => [i.ingredient_name, i.display_name]));
+    expect(names['c. heavy cream']).toBe('Heavy cream');
+    expect(names['Greek Yogurt']).toBe('Greek Yogurt'); // already clean: the household's spelling stays
+  });
 });
