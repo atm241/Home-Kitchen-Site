@@ -2,6 +2,7 @@ import axios from 'axios';
 import type {
   Recipe,
   CreateRecipeInput,
+  CreateRecipeIngredient,
   Ingredient,
   PantryItem,
   ScheduledMeal,
@@ -13,7 +14,9 @@ import type {
   CookHistoryEntry,
 } from '../types';
 
-export const API_BASE_URL = process.env.REACT_APP_API_URL || '/api';
+// Same origin everywhere: nginx proxies /api in production, and the Vite dev
+// server does in development (vite.config.ts).
+export const API_BASE_URL = '/api';
 // Kept from the Home Kitchen days so existing sessions stay signed in.
 const TOKEN_STORAGE_KEY = 'home_kitchen_token';
 
@@ -104,7 +107,9 @@ export const recipesApi = {
   getAll: () => api.get<Recipe[]>('/recipes'),
   getOne: (id: number) => api.get<Recipe>(`/recipes/${id}`),
   create: (recipe: CreateRecipeInput) => api.post<Recipe>('/recipes', recipe),
-  update: (id: number, recipe: Partial<Recipe>) => api.put<Recipe>(`/recipes/${id}`, recipe),
+  // Ingredients are sent like a new recipe's (name, amount), not as saved rows.
+  update: (id: number, recipe: Partial<Omit<Recipe, 'ingredients'>> & { ingredients?: CreateRecipeIngredient[] }) =>
+    api.put<Recipe>(`/recipes/${id}`, recipe),
   delete: (id: number) => api.delete(`/recipes/${id}`),
   toggleFavorite: (id: number) => api.patch<{ is_favorite: boolean }>(`/recipes/${id}/favorite`),
   // Any link: TikTok / YouTube / Instagram video or a recipe website.
@@ -134,8 +139,12 @@ export const shareApi = {
 };
 
 /** Server error message, if the server sent one. */
-export const errorMessage = (error: any, fallback: string): string =>
-  error?.response?.data?.error || fallback;
+export const errorMessage = (error: unknown, fallback: string): string =>
+  (axios.isAxiosError(error) && typeof error.response?.data?.error === 'string' && error.response.data.error) || fallback;
+
+/** HTTP status of a failed request, if it got a response. */
+export const errorStatus = (error: unknown): number | undefined =>
+  axios.isAxiosError(error) ? error.response?.status : undefined;
 
 export interface ParsedRecipePhoto {
   name: string;

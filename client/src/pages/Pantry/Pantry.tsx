@@ -1,11 +1,14 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { Link } from 'react-router-dom';
-import { pantryApi, ingredientsApi, groceryApi, recipesApi, recommendationsApi, receiptsApi, RecipeRecommendation, ParsedReceiptItem, UseItUpResult } from '../../services/api';
+import { errorMessage, errorStatus, pantryApi, ingredientsApi, groceryApi, recipesApi, recommendationsApi, receiptsApi, RecipeRecommendation, ParsedReceiptItem, UseItUpResult } from '../../services/api';
 import { PantryItem, Ingredient } from '../../types';
 import { getWeekStartDate, parseDate } from '../../utils/dateUtils';
-import BarcodeScanner from '../../components/BarcodeScanner/BarcodeScanner';
 import Icon from '../../components/Icon/Icon';
 import styles from './Pantry.module.css';
+
+// The barcode library is most of the app's size and only needed when
+// scanning, so it loads on first use instead of with every page.
+const BarcodeScanner = lazy(() => import('../../components/BarcodeScanner/BarcodeScanner'));
 
 // Recommendation cards shown before "Show all" — keeps the pantry itself easy
 // to reach now that the recommender surfaces the whole saved-recipe library.
@@ -367,16 +370,11 @@ const Pantry: React.FC = () => {
         date: response.data.purchased_on ?? '',
         count: true,
       });
-    } catch (err: any) {
+    } catch (err) {
       // 429 (daily limit) and 503 (API key or credits) carry a message meant for the user.
-      const status = err?.response?.status;
-      const serverMessage = err?.response?.data?.error;
-      showNotification(
-        'error',
-        (status === 429 || status === 503) && serverMessage
-          ? serverMessage
-          : 'Failed to parse receipt. Please try a clearer photo.'
-      );
+      const status = errorStatus(err);
+      const fallback = 'Failed to parse receipt. Please try a clearer photo.';
+      showNotification('error', status === 429 || status === 503 ? errorMessage(err, fallback) : fallback);
     } finally {
       setParsingReceipt(false);
     }
@@ -1139,10 +1137,12 @@ const Pantry: React.FC = () => {
       )}
 
       {showBarcodeScanner && (
-        <BarcodeScanner
-          onDetected={handleBarcodeDetected}
-          onClose={() => setShowBarcodeScanner(false)}
-        />
+        <Suspense fallback={null}>
+          <BarcodeScanner
+            onDetected={handleBarcodeDetected}
+            onClose={() => setShowBarcodeScanner(false)}
+          />
+        </Suspense>
       )}
 
       {pendingRemovals.length > 0 && (

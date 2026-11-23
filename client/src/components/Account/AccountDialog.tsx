@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { accountApi, authApi, setToken } from '../../services/api';
+import { accountApi, authApi, errorMessage, setToken } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import Icon from '../Icon/Icon';
 import layout from '../Layout/Layout.module.css';
@@ -30,8 +30,8 @@ const AccountDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     setBusy(kind);
     try {
       setMessage(await action());
-    } catch (err: any) {
-      setError(err.response?.data?.error || 'Something went wrong. Please try again.');
+    } catch (err) {
+      setError(errorMessage(err, 'Something went wrong. Please try again.'));
     } finally {
       setBusy(null);
     }
@@ -62,8 +62,8 @@ const AccountDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       await accountApi.deleteAccount(password);
       logout();
       navigate('/login', { replace: true });
-    } catch (err: any) {
-      setError(err.response?.data?.error || 'Failed to delete your account');
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to delete your account'));
       setBusy(null);
     }
   };

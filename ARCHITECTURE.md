@@ -138,7 +138,7 @@ file. Don't edit an applied one.
 
 ## Offline behavior
 
-The client is a PWA (Create React App + Workbox, `client/src/service-worker.ts`).
+The client is a PWA (Vite + Workbox via vite-plugin-pwa, `client/src/service-worker.ts`).
 The app itself is cached. API GET requests are network-first, with a 5-second
 timeout, falling back to the last cached response (kept 7 days). In a dead
 zone at the store, the list, recipes and pantry stay readable, but changes

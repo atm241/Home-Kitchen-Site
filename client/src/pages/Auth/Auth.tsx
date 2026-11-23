@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { authApi } from '../../services/api';
+import { authApi, errorMessage } from '../../services/api';
 import { LogoMark } from '../../components/Brand/Logo';
 import { BRAND_NAME, BRAND_TAGLINE } from '../../components/Brand/brand';
 import styles from './Auth.module.css';
@@ -45,8 +45,8 @@ const Auth: React.FC = () => {
         });
       }
       navigate(from, { replace: true });
-    } catch (err: any) {
-      setError(err.response?.data?.error || 'Something went wrong. Please try again.');
+    } catch (err) {
+      setError(errorMessage(err, 'Something went wrong. Please try again.'));
     } finally {
       setSubmitting(false);
     }

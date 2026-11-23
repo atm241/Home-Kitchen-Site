@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { recipesApi } from '../../services/api';
-import { DIETARY_TAGS } from '../../types';
+import { errorMessage, recipesApi } from '../../services/api';
+import { DIETARY_TAGS, DifficultyLevel } from '../../types';
 import { prepareImage } from '../../utils/imageUtils';
 import styles from './AddRecipe.module.css';
 
@@ -99,9 +99,9 @@ const AddRecipe: React.FC = () => {
         const steps = recipe.instructions.split('\n').filter(s => s.trim());
         if (steps.length > 0) setInstructions(steps);
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error('Error importing recipe from photo:', err);
-      setError(err.response?.data?.error || 'Could not read a recipe from that photo. Try a clearer shot.');
+      setError(errorMessage(err, 'Could not read a recipe from that photo. Try a clearer shot.'));
     } finally {
       setParsingPhoto(false);
     }
@@ -173,7 +173,7 @@ const AddRecipe: React.FC = () => {
         carbs: formData.carbs ? parseFloat(formData.carbs) : undefined,
         fat: formData.fat ? parseFloat(formData.fat) : undefined,
         image_url: formData.image_url.trim() || undefined,
-        difficulty: formData.difficulty as any,
+        difficulty: formData.difficulty as DifficultyLevel,
         dietary_tags: dietaryTags,
         ingredients: formattedIngredients,
       };

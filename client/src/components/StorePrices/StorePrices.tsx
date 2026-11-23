@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { storesApi, StoreChoice, StoreSearchResult, PriceEstimate } from '../../services/api';
+import { errorMessage, storesApi, StoreChoice, StoreSearchResult, PriceEstimate } from '../../services/api';
 import styles from './StorePrices.module.css';
 
 interface Props {
@@ -67,8 +67,8 @@ const StorePrices: React.FC<Props> = ({ weekStartDate, listKey, budgetRemaining,
     try {
       const r = await storesApi.search(zip.trim());
       setResults(r.data);
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Couldn't search stores.");
+    } catch (err) {
+      setError(errorMessage(err, "Couldn't search stores."));
     } finally {
       setSearching(false);
     }
@@ -80,8 +80,8 @@ const StorePrices: React.FC<Props> = ({ weekStartDate, listKey, budgetRemaining,
       setStore(r.data.store);
       setPicking(false);
       setResults(null);
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Couldn't save that store.");
+    } catch (err) {
+      setError(errorMessage(err, "Couldn't save that store."));
     }
   };
 

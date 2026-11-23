@@ -16,7 +16,7 @@ if (majorVersion < 24) {
 }
 
 // 5001 everywhere: docker-compose, nginx's proxy target, and the client's
-// REACT_APP_API_URL all use it. The default matters when PORT is unset — a
+// Vite dev proxy (client/vite.config.ts) all use it. The default matters when PORT is unset — a
 // 5000 fallback would bind a port the client isn't calling, and every request
 // would fail with a connection error that looks like the server is down.
 const port = process.env.PORT || 5001;

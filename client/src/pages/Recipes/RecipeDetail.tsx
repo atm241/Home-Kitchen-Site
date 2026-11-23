@@ -3,7 +3,7 @@ import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import { recipesApi, pantryApi, groceryApi, cookHistoryApi, PantryCoverage } from '../../services/api';
 import Icon from '../../components/Icon/Icon';
 import { PLATFORM_LABEL, authorLabel, isVideoPlatform } from '../../components/RecipeCard/sourceLabel';
-import { Recipe } from '../../types';
+import { DifficultyLevel, Recipe } from '../../types';
 import { DIETARY_TAGS } from '../../types';
 import { getWeekStartDate } from '../../utils/dateUtils';
 import { prepareImage, resolveImageUrl } from '../../utils/imageUtils';
@@ -118,7 +118,7 @@ const RecipeDetail: React.FC = () => {
     try {
       await recipesApi.delete(recipe.id);
       navigate('/');
-    } catch (error) {
+    } catch {
       showNotification('error', 'Failed to delete recipe');
     }
   };
@@ -128,7 +128,7 @@ const RecipeDetail: React.FC = () => {
     try {
       const res = await recipesApi.toggleFavorite(recipe.id);
       setRecipe({ ...recipe, is_favorite: res.data.is_favorite });
-    } catch (error) {
+    } catch {
       showNotification('error', 'Failed to update favorite');
     }
   };
@@ -300,16 +300,16 @@ const RecipeDetail: React.FC = () => {
         fat: editForm.fat ? parseFloat(editForm.fat) : undefined,
         fiber: editForm.fiber ? parseFloat(editForm.fiber) : undefined,
         image_url: editForm.image_url || undefined,
-        difficulty: editForm.difficulty as any,
+        difficulty: editForm.difficulty as DifficultyLevel,
         dietary_tags: editForm.dietary_tags,
         personal_notes: editForm.personal_notes || undefined,
-        ingredients: ingredients as any,
+        ingredients,
       });
 
       await loadRecipe(recipe.id);
       setIsEditing(false);
       showNotification('success', 'Recipe updated!');
-    } catch (error) {
+    } catch {
       showNotification('error', 'Failed to update recipe');
     }
   };
@@ -320,7 +320,7 @@ const RecipeDetail: React.FC = () => {
       const weekStartDate = getWeekStartDate();
       await groceryApi.addFromRecipe({ recipe_id: recipe.id, week_start_date: weekStartDate, servings: recipe.servings });
       showNotification('success', 'All ingredients added to your grocery list');
-    } catch (error) {
+    } catch {
       showNotification('error', 'Failed to add ingredients to grocery list');
     }
   };

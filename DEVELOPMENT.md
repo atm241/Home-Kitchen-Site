@@ -10,7 +10,7 @@ For normal use, run the Docker stack instead (see [README.md](README.md)).
 
 ## Prerequisites
 
-- Node.js 24 (`server/.nvmrc`; the server exits on older versions)
+- Node.js 24 (`server/.nvmrc` and `client/.nvmrc`; the server exits on older versions, and the client tools need it)
 - PostgreSQL 15+ running locally, e.g. `brew install postgresql@15 && brew services start postgresql@15`
 
 ## One-time setup
@@ -19,7 +19,6 @@ For normal use, run the Docker stack instead (see [README.md](README.md)).
 createdb home_kitchen
 
 cp server/.env.example server/.env    # set DATABASE_URL, JWT_SECRET, ANTHROPIC_API_KEY
-cp client/.env.example client/.env    # REACT_APP_API_URL=http://localhost:5001/api
 
 cd server && npm install
 npm run init-db      # creates the schema from schema.sql
@@ -31,7 +30,7 @@ cd ../client && npm install
 
 ```bash
 ./start-server.sh            # switches to Node 24 with nvm, then runs the API on :5001
-cd client && npm start       # dev server on :3000, reloads on save
+cd client && nvm use && npm run dev   # Vite on :3000; forwards /api and /uploads to :5001
 ```
 
 Use `./stop-server.sh` to stop the API. Without the script:
@@ -79,8 +78,8 @@ npm run stack:down   # remove the test stack and its data
 `stack:down` only ever removes the `simmer-e2e` project. The real stack is
 `homekitchensite`, and that name is pinned in `docker-compose.yml`.
 
-**Client:** `cd client && CI=true npx react-scripts test --watchAll=false`.
-There's one smoke test; the browser tests cover the UI.
+**Client:** `cd client && npm test` (Vitest). There's one smoke test; the
+browser tests cover the UI.
 
 ## Checking your changes
 
@@ -88,7 +87,7 @@ Before committing:
 
 ```bash
 cd server && npx tsc --noEmit && npm test
-cd client && npx tsc --noEmit -p .
+cd client && npm run lint && npm run build    # build typechecks first
 ```
 
 Then rebuild the Docker stack so the change is live:

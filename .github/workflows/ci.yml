@@ -54,14 +54,10 @@ jobs:
           cache: npm
           cache-dependency-path: client/package-lock.json
       - run: npm ci
-      - run: npm run lint --if-present
-      - run: npx tsc --noEmit
-      - run: npm test --if-present -- --watchAll=false
-      # No source maps, matching the Docker image. CI treats warnings as
-      # errors, and reading third-party maps (@zxing) only produces warnings.
+      - run: npm run lint
+      - run: npm test
+      # Typechecks too (npm run build = tsc --noEmit && vite build).
       - run: npm run build
-        env:
-          GENERATE_SOURCEMAP: "false"
 
   docker:
     runs-on: ubuntu-latest

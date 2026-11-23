@@ -4,7 +4,7 @@ import styles from './Layout.module.css';
 import Logo from '../Brand/Logo';
 import Icon, { IconName } from '../Icon/Icon';
 import { useAuth } from '../../context/AuthContext';
-import { authApi, HouseholdMember, setToken } from '../../services/api';
+import { authApi, errorMessage, HouseholdMember, setToken } from '../../services/api';
 import AccountDialog from '../Account/AccountDialog';
 
 interface LayoutProps {
@@ -69,8 +69,8 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       setToken(response.data.token);
       setPasswordSuccess(true);
       setTimeout(() => setShowPasswordModal(false), 1500);
-    } catch (error: any) {
-      setPasswordError(error.response?.data?.error || 'Failed to change password');
+    } catch (error) {
+      setPasswordError(errorMessage(error, 'Failed to change password'));
     } finally {
       setSavingPassword(false);
     }
@@ -124,8 +124,8 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       });
       setResetSuccess(`Password reset for ${response.data.name}.`);
       setTimeout(() => setShowResetModal(false), 2500);
-    } catch (error: any) {
-      setResetError(error.response?.data?.error || 'Failed to reset password');
+    } catch (error) {
+      setResetError(errorMessage(error, 'Failed to reset password'));
     } finally {
       setResettingPassword(false);
     }

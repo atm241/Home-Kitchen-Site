@@ -34,13 +34,12 @@ const formatDuration = (total: number) =>
 // back (browsers drop it whenever the page is hidden).
 function useWakeLock() {
   useEffect(() => {
-    const nav = navigator as any;
-    if (!nav.wakeLock) return;
-    let lock: any = null;
+    if (!('wakeLock' in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
     let cancelled = false;
     const acquire = async () => {
       try {
-        lock = await nav.wakeLock.request('screen');
+        lock = await navigator.wakeLock.request('screen');
       } catch {
         // Battery saver or an unsupported browser; cooking still works.
       }

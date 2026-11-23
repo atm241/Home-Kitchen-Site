@@ -30,7 +30,7 @@ const CookHistory: React.FC = () => {
     try {
       await cookHistoryApi.delete(id);
       setHistory(prev => prev.filter(e => e.id !== id));
-    } catch (error) {
+    } catch {
       setNotification({ type: 'error', message: 'Failed to delete entry' });
       setTimeout(() => setNotification(null), 3000);
     }
