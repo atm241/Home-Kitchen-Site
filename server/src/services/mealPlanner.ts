@@ -1,4 +1,5 @@
 import pool from '../config/database';
+import { pantryKey } from './pantryMatch';
 
 // Auto meal planner: fills breakfast/lunch/dinner slots for a date range from
 // the household's own cookbook, aiming at daily calorie and nutrient goals.
@@ -70,7 +71,10 @@ const CALORIE_SHARE: Record<Slot, number> = { breakfast: 0.25, lunch: 0.35, dinn
 export const affinity = (recipe: RecipeInfo, slot: Slot) =>
   AFFINITY[slot][recipe.category ?? '__none'] ?? 0;
 
-const norm = (name: string) => name.toLowerCase().replace(/\s+/g, ' ').trim();
+// Recipe lines and pantry items are compared on their cleaned names, so
+// "garlic cloves, minced" in two recipes, and "Garlic" in the pantry, are all
+// the same thing (see pantryMatch).
+const norm = (name: string) => pantryKey(name);
 
 // ---------- Dates (plain YYYY-MM-DD strings, no time zones) ----------
 

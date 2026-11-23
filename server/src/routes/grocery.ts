@@ -8,6 +8,7 @@ import { createPantrySignature } from '../utils/pantrySignature';
 import { cacheExpiry } from '../utils/recommendationCache';
 import { getExpirationDate } from '../services/shelfLife';
 import { displayName } from '../services/shoppingTerm';
+import { pantryMatcher } from '../services/pantryMatch';
 
 // Each row also carries display_name, a tidy name for the list ("c. heavy
 // cream" -> "Heavy cream"). ingredient_name stays the recipe's full line.
@@ -71,7 +72,7 @@ router.post('/generate', async (req: Request, res: Response) => {
 
     // Aggregate ingredients needed — keyed by ingredientId+unit so mismatched
     // units are kept as separate line items rather than summed incorrectly.
-    const ingredientMap = new Map<string, { ingredientId: number; quantity: number; unit: string }>();
+    const ingredientMap = new Map<string, { ingredientId: number; name: string; quantity: number; unit: string }>();
 
     for (const meal of meals) {
       const ingredientsResult = await client.query(`
@@ -92,6 +93,7 @@ router.post('/generate', async (req: Request, res: Response) => {
         } else {
           ingredientMap.set(key, {
             ingredientId: ing.ingredient_id,
+            name: ing.name,
             quantity: scaledQuantity,
             unit,
           });
@@ -99,26 +101,35 @@ router.post('/generate', async (req: Request, res: Response) => {
       }
     }
 
-    // Check pantry for existing ingredients
-    const pantryResult = await client.query('SELECT * FROM pantry WHERE household_id = $1', [householdId]);
-    const pantryMap = new Map(
-      pantryResult.rows.map(item => [item.ingredient_id, item])
+    // What's already in the pantry. Pantry "Garlic" covers the recipe's
+    // "garlic cloves, minced" (matched on the cleaned name, see pantryMatch).
+    const pantryResult = await client.query(
+      `SELECT p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple
+       FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id WHERE p.household_id = $1`,
+      [householdId]
     );
+    const findInPantry = pantryMatcher(pantryResult.rows);
+    // Pantry stock left after earlier lines used some: two recipes that each
+    // need 2 cups of broth can't both be covered by the same 2 cups.
+    const pantryLeft = new Map<number, number>();
 
     // Insert into grocery list (subtract pantry quantities)
     for (const [, data] of ingredientMap.entries()) {
-      const ingredientId = data.ingredientId;
       let neededQuantity = data.quantity;
-      const pantryItem = pantryMap.get(data.ingredientId);
+      const pantryItem = findInPantry(data.ingredientId, data.name);
 
-      if (pantryItem && !pantryItem.is_staple) {
-        // Only subtract pantry quantity when units match
-        if (pantryItem.unit === data.unit) {
-          neededQuantity = Math.max(0, data.quantity - (pantryItem.quantity || 0));
-        }
+      // Staples are always on hand. Otherwise, in the same unit, buy only the
+      // shortfall; in a different unit the amounts can't be compared, so
+      // having some at all counts as enough.
+      if (pantryItem?.is_staple) continue;
+      const onHand = pantryItem ? pantryLeft.get(pantryItem.ingredient_id) ?? (Number(pantryItem.quantity) || 0) : 0;
+      if (pantryItem && onHand > 0) {
+        if (pantryItem.unit !== data.unit) continue;
+        neededQuantity = Math.max(0, data.quantity - onHand);
+        pantryLeft.set(pantryItem.ingredient_id, Math.max(0, onHand - data.quantity));
       }
 
-      if (neededQuantity > 0 || (pantryItem && pantryItem.is_staple)) {
+      if (neededQuantity > 0) {
         // Get price from grocery_prices
         const priceResult = await client.query(`
           SELECT price FROM grocery_prices
@@ -438,34 +449,66 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
       WHERE gl.week_start_date = $1 AND gl.is_purchased = true AND gl.household_id = $2
     `, [week_start_date, householdId]);
 
+    // The pantry keeps what was bought under its tidy name ("Garlic", not
+    // "garlic cloves, minced"), and restocks a pantry item that is already
+    // the same thing, so recipe lines for one item land on one pantry row.
+    const pantryRows = (await client.query(
+      `SELECT p.id, p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple
+       FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id WHERE p.household_id = $1`,
+      [householdId]
+    )).rows;
+    let findInPantry = pantryMatcher(pantryRows);
+
     let addedCount = 0;
 
     for (const item of purchasedItems.rows) {
+      const name = displayName(item.ingredient_name);
       // Shelf life runs from today — the items are being bought now
-      const expirationDate = await getExpirationDate(item.ingredient_name, item.category);
+      const expirationDate = await getExpirationDate(name, item.category);
+      const existing = findInPantry(item.ingredient_id, item.ingredient_name);
 
-      // Check if item already exists in pantry
-      const existingPantry = await client.query(
-        'SELECT id, quantity, expiration_date FROM pantry WHERE ingredient_id = $1 AND household_id = $2',
-        [item.ingredient_id, householdId]
-      );
-
-      if (existingPantry.rows.length > 0) {
-        // Restocking: add to the quantity and push the expiration out to the
-        // fresher of the two, so old stock doesn't keep the item flagged
-        const newQuantity = (existingPantry.rows[0].quantity || 0) + (item.quantity || 0);
+      if (existing) {
+        // Restocking: add to the quantity when the units agree (or the old
+        // stock had run out), and push the expiration out to the fresher of
+        // the two, so old stock doesn't keep the item flagged.
+        const oldQty = Number(existing.quantity) || 0;
+        const sameUnit = (existing.unit || 'unit') === (item.unit || 'unit');
+        const [quantity, unit] = sameUnit
+          ? [oldQty + (Number(item.quantity) || 0), existing.unit]
+          : oldQty <= 0 ? [item.quantity, item.unit] : [oldQty, existing.unit];
         await client.query(`
           UPDATE pantry
-          SET quantity = $1,
-              expiration_date = GREATEST(expiration_date, $2::date)
-          WHERE id = $3
-        `, [newQuantity, expirationDate, existingPantry.rows[0].id]);
+          SET quantity = $1, unit = $2,
+              expiration_date = GREATEST(expiration_date, $3::date)
+          WHERE id = $4
+        `, [quantity, unit, expirationDate, existing.id]);
+        existing.quantity = quantity;
+        existing.unit = unit;
       } else {
-        // Add new item to pantry
-        await client.query(
-          'INSERT INTO pantry (household_id, ingredient_id, quantity, unit, expiration_date, is_staple) VALUES ($1, $2, $3, $4, $5, false)',
-          [householdId, item.ingredient_id, item.quantity, item.unit, expirationDate]
+        // The tidy name's own ingredient, made if the household doesn't have it yet.
+        let ingredientId = item.ingredient_id;
+        if (name.toLowerCase() !== String(item.ingredient_name).trim().toLowerCase()) {
+          const found = await client.query(
+            'SELECT id FROM ingredients WHERE LOWER(name) = LOWER($1) AND household_id = $2 ORDER BY id LIMIT 1',
+            [name, householdId]
+          );
+          ingredientId = found.rows[0]?.id ?? (await client.query(
+            `INSERT INTO ingredients (household_id, name, category) VALUES ($1, $2, $3)
+             ON CONFLICT (household_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+            [householdId, name, item.category]
+          )).rows[0].id;
+        }
+        const inserted = await client.query(
+          `INSERT INTO pantry (household_id, ingredient_id, quantity, unit, expiration_date, is_staple)
+           VALUES ($1, $2, $3, $4, $5, false)
+           ON CONFLICT (household_id, ingredient_id) DO UPDATE SET
+             quantity = COALESCE(pantry.quantity, 0) + COALESCE(EXCLUDED.quantity, 0),
+             expiration_date = GREATEST(pantry.expiration_date, EXCLUDED.expiration_date)
+           RETURNING id`,
+          [householdId, ingredientId, item.quantity, item.unit, expirationDate]
         );
+        pantryRows.push({ id: inserted.rows[0].id, ingredient_id: ingredientId, name, quantity: item.quantity, unit: item.unit, is_staple: false });
+        findInPantry = pantryMatcher(pantryRows);
       }
 
       addedCount++;
