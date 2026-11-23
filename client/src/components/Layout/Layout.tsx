@@ -4,7 +4,8 @@ import styles from './Layout.module.css';
 import Logo from '../Brand/Logo';
 import Icon, { IconName } from '../Icon/Icon';
 import { useAuth } from '../../context/AuthContext';
-import { authApi, HouseholdMember } from '../../services/api';
+import { authApi, HouseholdMember, setToken } from '../../services/api';
+import AccountDialog from '../Account/AccountDialog';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -26,6 +27,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
 
   // Resetting a housemate's forgotten password
   const [showResetModal, setShowResetModal] = useState(false);
+  const [showAccountDialog, setShowAccountDialog] = useState(false);
   const [members, setMembers] = useState<HouseholdMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
   const [resetTargetId, setResetTargetId] = useState<number | ''>('');
@@ -63,7 +65,8 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
 
     try {
       setSavingPassword(true);
-      await authApi.changePassword({ currentPassword, newPassword });
+      const response = await authApi.changePassword({ currentPassword, newPassword });
+      setToken(response.data.token);
       setPasswordSuccess(true);
       setTimeout(() => setShowPasswordModal(false), 1500);
     } catch (error: any) {
@@ -233,6 +236,12 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                   <button className={styles.menuItem} onClick={openResetModal}>
                     <Icon name="user" size={18} /> Reset a member's password
                   </button>
+                  <button
+                    className={styles.menuItem}
+                    onClick={() => { setShowAccountMenu(false); setShowAccountDialog(true); }}
+                  >
+                    <Icon name="download" size={18} /> Your data &amp; devices
+                  </button>
                   <div className={styles.menuDivider} />
                   <button className={`${styles.menuItem} ${styles.logoutItem}`} onClick={handleLogout}>
                     <Icon name="logout" size={18} /> Log out
@@ -267,7 +276,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
           <div className={styles.modalContent} onClick={(e) => e.stopPropagation()}>
             <h2>Change password</h2>
             {passwordSuccess ? (
-              <div className={styles.passwordSuccess}>Password updated.</div>
+              <div className={styles.passwordSuccess}>Password updated. Your other devices have been signed out.</div>
             ) : (
               <form onSubmit={handleChangePassword} className={styles.passwordForm}>
                 <input
@@ -385,6 +394,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
           </div>
         </div>
       )}
+      {showAccountDialog && <AccountDialog onClose={() => setShowAccountDialog(false)} />}
       <main className={styles.main}>{children}</main>
     </div>
   );

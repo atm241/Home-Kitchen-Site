@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { authApi } from '../../services/api';
 import { LogoMark } from '../../components/Brand/Logo';
 import { BRAND_NAME, BRAND_TAGLINE } from '../../components/Brand/brand';
 import styles from './Auth.module.css';
@@ -12,6 +13,13 @@ const Auth: React.FC = () => {
   const [name, setName] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   const [joiningHousehold, setJoiningHousehold] = useState(false);
+  const [signupCode, setSignupCode] = useState('');
+  // Whether this server wants a sign-up code to start a new household.
+  const [codeRequired, setCodeRequired] = useState(false);
+
+  useEffect(() => {
+    authApi.config().then((r) => setCodeRequired(r.data.signupCodeRequired)).catch(() => {});
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -33,6 +41,7 @@ const Auth: React.FC = () => {
           password,
           name,
           inviteCode: joiningHousehold ? inviteCode.trim() : undefined,
+          signupCode: !joiningHousehold && codeRequired ? signupCode.trim() : undefined,
         });
       }
       navigate(from, { replace: true });
@@ -136,6 +145,23 @@ const Auth: React.FC = () => {
                   style={{ marginTop: 8 }}
                 />
               )}
+            </div>
+          )}
+
+          {mode === 'signup' && codeRequired && !joiningHousehold && (
+            <div className={styles.formGroup}>
+              <label htmlFor="signupCode">Sign-up code</label>
+              <input
+                id="signupCode"
+                type="text"
+                className={styles.input}
+                value={signupCode}
+                onChange={(e) => setSignupCode(e.target.value)}
+                required
+                autoCapitalize="none"
+                autoCorrect="off"
+              />
+              <span className={styles.hint}>Ask whoever runs this server. Joining someone's household? Tick the box above and use their invite code instead.</span>
             </div>
           )}
 

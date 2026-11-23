@@ -49,6 +49,9 @@ services:
       SPOONACULAR_API_KEY: "${SPOONACULAR_API_KEY:-}"
       # Store-price estimates on the grocery list (Kroger, Smith's, Ralphs...).
       # Free app at developer.kroger.com. Optional: the feature hides without them.
+      # Needed to start a new household (joining one with its invite code never
+      # is). Empty = anyone who can reach the app can sign up.
+      SIGNUP_CODE: "${SIGNUP_CODE:-}"
       KROGER_CLIENT_ID: "${KROGER_CLIENT_ID:-}"
       KROGER_CLIENT_SECRET: "${KROGER_CLIENT_SECRET:-}"
       # Optional overrides for the per-household daily AI caps and the

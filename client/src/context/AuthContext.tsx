@@ -1,12 +1,12 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { authApi, AuthUser, Household, getToken, setToken, clearToken } from '../services/api';
+import { authApi, AuthUser, Household, SignupInput, getToken, setToken, clearToken } from '../services/api';
 
 interface AuthContextValue {
   user: AuthUser | null;
   household: Household | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  signup: (data: { email: string; password: string; name: string; householdName?: string; inviteCode?: string }) => Promise<void>;
+  signup: (data: SignupInput) => Promise<void>;
   logout: () => void;
   refreshHousehold: () => Promise<void>;
 }
@@ -47,7 +47,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await loadMe();
   };
 
-  const signup = async (data: { email: string; password: string; name: string; householdName?: string; inviteCode?: string }) => {
+  const signup = async (data: SignupInput) => {
     const response = await authApi.signup(data);
     setToken(response.data.token);
     setUser(response.data.user);

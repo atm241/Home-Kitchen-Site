@@ -1,0 +1,30 @@
+.section {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.section h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.danger,
+.danger svg {
+  color: var(--danger);
+}
+
+.dangerSolid {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+.warning {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--danger);
+}

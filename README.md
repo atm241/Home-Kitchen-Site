@@ -65,6 +65,7 @@ Database migrations run automatically every time the server starts.
 | `CLIENT_URL` | yes | Every address you open the app from, separated by commas, e.g. `http://192.168.1.50:3000,https://kitchen.tail1234.ts.net`. Requests from any other address are rejected |
 | `SPOONACULAR_API_KEY` | no | Recipe and ingredient-combo recommendations |
 | `INSTAGRAM_OEMBED_TOKEN` | no | Reliable Instagram imports |
+| `SIGNUP_CODE` | no | Code needed to start a new household (joining one with its invite code doesn't need it). Set it before people outside your household can reach the app |
 | `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET` | no | Store-price estimates on the grocery list |
 | `AI_DAILY_LIMIT_VIDEO` / `_PHOTO` / `_RECEIPT` | no | Per-household daily caps on AI imports (defaults 25 / 20 / 30; `0` turns one off) |
 | `VIDEO_IMPORT_MODEL` | no | Claude model for video imports (default `claude-sonnet-5-5`) |

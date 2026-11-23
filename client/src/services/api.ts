@@ -64,18 +64,39 @@ export interface HouseholdMember {
   name: string;
 }
 
+export interface SignupInput {
+  email: string;
+  password: string;
+  name: string;
+  householdName?: string;
+  inviteCode?: string;
+  /** Needed to start a new household when the server sets SIGNUP_CODE. */
+  signupCode?: string;
+}
+
 export const authApi = {
-  signup: (data: { email: string; password: string; name: string; householdName?: string; inviteCode?: string }) =>
+  config: () => api.get<{ signupCodeRequired: boolean }>('/auth/config'),
+  signup: (data: SignupInput) =>
     api.post<{ token: string; user: AuthUser }>('/auth/signup', data),
   login: (data: { email: string; password: string }) =>
     api.post<{ token: string; user: AuthUser }>('/auth/login', data),
   me: () => api.get<{ user: AuthUser; household: Household }>('/auth/me'),
   changePassword: (data: { currentPassword: string; newPassword: string }) =>
-    api.post<{ success: boolean }>('/auth/change-password', data),
+    // The new token keeps this device signed in; every other device is signed out.
+    api.post<{ success: boolean; token: string }>('/auth/change-password', data),
+  signOutOthers: () => api.post<{ token: string }>('/auth/sign-out-others'),
   regenerateInviteCode: () => api.post<{ inviteCode: string }>('/auth/household/invite-code'),
   householdMembers: () => api.get<HouseholdMember[]>('/auth/household/members'),
   resetMemberPassword: (memberId: number, data: { currentPassword: string; newPassword: string }) =>
     api.post<{ success: boolean; name: string }>(`/auth/household/members/${memberId}/reset-password`, data),
+};
+
+// Your account's data
+export const accountApi = {
+  exportData: () => api.get<Blob>('/account/export', { responseType: 'blob' }),
+  // Wrong password comes back as 400 (not 401), so this doesn't log you out mid-form.
+  deleteAccount: (password: string) =>
+    api.delete<{ deleted: 'account' | 'household' }>('/account', { data: { password } }),
 };
 
 // Recipes

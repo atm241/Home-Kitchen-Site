@@ -1,9 +1,26 @@
 import express, { Request, Response } from 'express';
 import pool, { releaseClient } from '../config/database';
-import { hashPassword, comparePassword, signToken, generateInviteCode } from '../utils/auth';
+import {
+  hashPassword, comparePassword, signToken, generateInviteCode, signupCodeRequired, signupCodeMatches,
+} from '../utils/auth';
 import { requireAuth } from '../middleware/auth';
 
 const router = express.Router();
+
+// What the sign-up form needs to know before anyone is logged in.
+router.get('/config', (_req: Request, res: Response) => {
+  res.json({ signupCodeRequired: signupCodeRequired() });
+});
+
+// Invalidates every login token the user has, then returns a fresh one for
+// the device that asked, so it stays signed in.
+async function signOutEverywhere(userId: number, householdId: number): Promise<string> {
+  const result = await pool.query(
+    'UPDATE users SET token_version = token_version + 1 WHERE id = $1 RETURNING token_version',
+    [userId]
+  );
+  return signToken({ userId, householdId, v: result.rows[0].token_version });
+}
 
 // Create an account. If inviteCode is provided, join that household; otherwise create a new one.
 router.post('/signup', async (req: Request, res: Response) => {
@@ -14,8 +31,18 @@ router.post('/signup', async (req: Request, res: Response) => {
     if (!email || !password || !name) {
       return res.status(400).json({ error: 'email, password, and name are required' });
     }
-    if (password.length < 8) {
+    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(email) || email.length > 255) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+    if (typeof password !== 'string' || password.length < 8) {
       return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    }
+    if (!inviteCode && !signupCodeMatches(req.body.signupCode)) {
+      return res.status(403).json({
+        error: req.body.signupCode
+          ? 'That sign-up code is not right'
+          : 'Ask whoever runs this server for a sign-up code, or join a household with its invite code',
+      });
     }
 
     const existing = await client.query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [email]);
@@ -27,7 +54,7 @@ router.post('/signup', async (req: Request, res: Response) => {
 
     let householdId: number;
     if (inviteCode) {
-      const household = await client.query('SELECT id FROM households WHERE invite_code = $1', [inviteCode]);
+      const household = await client.query('SELECT id FROM households WHERE invite_code = $1', [String(inviteCode).trim()]);
       if (household.rows.length === 0) {
         await client.query('ROLLBACK');
         return res.status(400).json({ error: 'Invalid invite code' });
@@ -45,13 +72,13 @@ router.post('/signup', async (req: Request, res: Response) => {
     const userResult = await client.query(
       `INSERT INTO users (household_id, email, password_hash, name)
        VALUES ($1, $2, $3, $4) RETURNING id, household_id, email, name`,
-      [householdId, email.toLowerCase(), passwordHash, name]
+      [householdId, email.toLowerCase(), passwordHash, String(name).trim().slice(0, 255)]
     );
 
     await client.query('COMMIT');
 
     const user = userResult.rows[0];
-    const token = signToken({ userId: user.id, householdId: user.household_id });
+    const token = signToken({ userId: user.id, householdId: user.household_id, v: 0 });
     res.status(201).json({ token, user: { id: user.id, email: user.email, name: user.name } });
   } catch (error) {
     await client.query('ROLLBACK');
@@ -70,7 +97,7 @@ router.post('/login', async (req: Request, res: Response) => {
     }
 
     const result = await pool.query(
-      'SELECT id, household_id, email, name, password_hash FROM users WHERE LOWER(email) = LOWER($1)',
+      'SELECT id, household_id, email, name, password_hash, token_version FROM users WHERE LOWER(email) = LOWER($1)',
       [email]
     );
     if (result.rows.length === 0) {
@@ -83,11 +110,21 @@ router.post('/login', async (req: Request, res: Response) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const token = signToken({ userId: user.id, householdId: user.household_id });
+    const token = signToken({ userId: user.id, householdId: user.household_id, v: user.token_version });
     res.json({ token, user: { id: user.id, email: user.email, name: user.name } });
   } catch (error) {
     console.error('Error logging in:', error);
     res.status(500).json({ error: 'Failed to log in' });
+  }
+});
+
+// "Sign out other devices": a lost phone, a shared computer.
+router.post('/sign-out-others', requireAuth, async (req: Request, res: Response) => {
+  try {
+    res.json({ token: await signOutEverywhere(req.userId!, req.householdId!) });
+  } catch (error) {
+    console.error('Error signing out other devices:', error);
+    res.status(500).json({ error: 'Failed to sign out other devices' });
   }
 });
 
@@ -116,7 +153,8 @@ router.post('/change-password', requireAuth, async (req: Request, res: Response)
 
     const passwordHash = await hashPassword(newPassword);
     await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, req.userId]);
-    res.json({ success: true });
+    // A new password signs out every other device (whoever knew the old one).
+    res.json({ success: true, token: await signOutEverywhere(req.userId!, req.householdId!) });
   } catch (error) {
     console.error('Error changing password:', error);
     res.status(500).json({ error: 'Failed to change password' });
@@ -203,8 +241,9 @@ router.post('/household/members/:id/reset-password', requireAuth, async (req: Re
 
     // Scoping the UPDATE by household_id as well as id means a forged member id
     // from another household matches zero rows instead of resetting a stranger.
+    // It also signs them out everywhere, in case someone else had the old one.
     const updated = await pool.query(
-      'UPDATE users SET password_hash = $1 WHERE id = $2 AND household_id = $3 RETURNING name',
+      'UPDATE users SET password_hash = $1, token_version = token_version + 1 WHERE id = $2 AND household_id = $3 RETURNING name',
       [await hashPassword(newPassword), targetId, req.householdId]
     );
     if (updated.rows.length === 0) {

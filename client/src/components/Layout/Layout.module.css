@@ -15,11 +15,22 @@
   position: sticky;
   top: 0;
   z-index: 100;
+  border-bottom: 1px solid var(--line);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* The frosted background sits on a layer behind the header's content. On the
+   header itself, backdrop-filter would make it the box that position: fixed
+   children are placed in, and the phone account menu (a sheet pinned above
+   the tab bar) would land off-screen. */
+.header::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
   background: rgba(250, 246, 238, 0.85);
   backdrop-filter: saturate(180%) blur(14px);
   -webkit-backdrop-filter: saturate(180%) blur(14px);
-  border-bottom: 1px solid var(--line);
-  padding-top: env(safe-area-inset-top, 0px);
 }
 
 .headerContent {
@@ -235,6 +246,11 @@
   max-width: 420px;
   width: 100%;
   box-shadow: var(--shadow-lg);
+  /* A tall dialog scrolls inside the screen instead of running off both ends. */
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .modalContent h2 {

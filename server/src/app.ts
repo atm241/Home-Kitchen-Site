@@ -19,6 +19,7 @@ import cookHistoryRoutes from './routes/cookHistory';
 import plannerRoutes from './routes/planner';
 import shareRoutes from './routes/share';
 import storeRoutes from './routes/stores';
+import accountRoutes from './routes/account';
 
 export interface AppOptions {
   /**
@@ -94,6 +95,7 @@ export function createApp({ rateLimits = true }: AppOptions = {}): Express {
   app.use('/api/cook-history', requireAuth, cookHistoryRoutes);
   app.use('/api/planner', requireAuth, plannerRoutes);
   app.use('/api/stores', requireAuth, storeRoutes);
+  app.use('/api/account', requireAuth, accountRoutes);
   // Auth is per-route here: the Shortcut endpoint uses a share key, not a login.
   app.use('/api/share', shareRoutes);
 

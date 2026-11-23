@@ -20,7 +20,7 @@ async function main() {
   try {
     const hash = await bcrypt.hash(newPassword, 10);
     const result = await client.query(
-      'UPDATE users SET password_hash = $1 WHERE LOWER(email) = LOWER($2) RETURNING id, email, name',
+      'UPDATE users SET password_hash = $1, token_version = token_version + 1 WHERE LOWER(email) = LOWER($2) RETURNING id, email, name',
       [hash, email]
     );
     if (result.rows.length === 0) {

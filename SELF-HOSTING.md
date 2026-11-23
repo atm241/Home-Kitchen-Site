@@ -58,6 +58,11 @@ on your home network. The first person to sign up creates a new household.
 Anyone who signs up with that household's invite code (in the Account menu
 once logged in) shares the same cookbook, pantry and grocery list.
 
+Starting another household needs `SIGNUP_CODE` from `.env` when it's set.
+Set one before anyone outside your household can reach the app, and give it
+only to people you want on your server. Without it, anyone who can open the
+app can create an account (and use your Anthropic key, within the daily caps).
+
 To update after pulling new code, run `docker compose up -d --build` again.
 Database migrations apply automatically when the server starts.
 
@@ -118,7 +123,7 @@ people, not just yourself), put a reverse proxy in front that handles HTTPS:
   one), forward ports 80/443 on your router to the Pi, and Caddy will get and
   renew a Let's Encrypt certificate automatically.
 - This exposes the Pi to the internet. Keep Docker/the OS patched, use a
-  strong `POSTGRES_PASSWORD` and `JWT_SECRET`, and rely on the app's
+  strong `POSTGRES_PASSWORD` and `JWT_SECRET`, set a `SIGNUP_CODE`, and rely on the app's
   household-scoped accounts for isolation if you ever host other people this
   way.
 
@@ -295,7 +300,7 @@ Docker images can be deployed to any VPS and serve multiple independent
 households from one instance — the foundation for eventually offering this as
 a paid-hosting service is already in place. That's a separate step (billing,
 terms of service, etc.) or you can host others yourself and just have them
-sign up with their own household.
+sign up with their own household, using the server's `SIGNUP_CODE`.
 
 Every household shares the server's Anthropic key, so the daily AI caps
 (`AI_DAILY_LIMIT_*`, see [ARCHITECTURE.md](ARCHITECTURE.md)) are what keep

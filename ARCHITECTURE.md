@@ -32,7 +32,8 @@ requires a login, and every query is scoped to the caller's household.
 
 | Route group | What it does |
 |---|---|
-| `auth` | Sign up (new household, or join one with an invite code), log in, members, password reset by another member, invite codes |
+| `auth` | Sign up (new household with the server's `SIGNUP_CODE` if set, or join one with an invite code), log in, sign out other devices, members, password reset by another member, invite codes |
+| `account` | Download the household's data as JSON; delete your account (the household too, if you're its last member) |
 | `recipes` | CRUD, link import (single and bulk), photo parsing, image upload, favorites, pantry match |
 | `share` | Per-user share keys, and the endpoint the iPhone Shortcut posts links to |
 | `planner` | Budget and nutrition goals, budget status, the auto-planner (generate, evaluate, alternatives, commit) |
@@ -119,7 +120,12 @@ file. Don't edit an applied one.
 ## Security
 
 - Passwords are hashed with bcrypt (cost 12). Logins are JWTs signed with
-  `JWT_SECRET`.
+  `JWT_SECRET`, valid for 30 days. Each carries the user's `token_version`;
+  every request checks it against the database, so bumping it (password
+  change, "Sign out other devices", a housemate's reset, the CLI reset)
+  signs out every older token, and a deleted account's tokens stop working.
+- Starting a new household needs `SIGNUP_CODE` when it's set. Invite codes
+  are 10 random characters from `crypto`.
 - Rate limits: 10 failed logins per 15 minutes per client, and 1000 API
   requests per 15 minutes per client. nginx is the one trusted proxy, so
   each person is counted separately rather than the whole household as one.
