@@ -21,6 +21,47 @@ describe('grocery list', () => {
     expect(byName['olive oil']).toBe(4);
   });
 
+  it('syncs planned groceries repeatedly without losing manual or purchased items', async () => {
+    const user = await signUp();
+    const recipeId = await createRecipe(user);
+    const meal = await user.api.post('/api/meals').send({
+      recipe_id: recipeId,
+      meal_date: '2026-11-18',
+      meal_type: 'dinner',
+      servings: 4,
+    });
+    const manual = await user.api.post('/api/grocery').send({
+      ingredient_name: 'spaghetti',
+      quantity: 100,
+      unit: 'g',
+      week_start_date: WEEK_START,
+    });
+    await user.api.patch(`/api/grocery/${manual.body.id}/purchase`).send({ is_purchased: true });
+
+    const sync = () => user.api.post('/api/grocery/generate').send({
+      week_start_date: WEEK_START,
+      week_end_date: WEEK_END,
+    });
+    const first = await sync();
+    const spaghetti = first.body.filter((item: { ingredient_name: string }) => item.ingredient_name === 'spaghetti');
+    expect(spaghetti.reduce((sum: number, item: { quantity: number }) => sum + Number(item.quantity), 0)).toBe(400);
+    expect(spaghetti.find((item: { id: number }) => item.id === manual.body.id)).toMatchObject({
+      is_purchased: true,
+      is_plan_generated: false,
+    });
+    expect(spaghetti.filter((item: { is_plan_generated: boolean }) => item.is_plan_generated)).toHaveLength(1);
+
+    const second = await sync();
+    const spaghettiAfterSync = second.body.filter((item: { ingredient_name: string }) => item.ingredient_name === 'spaghetti');
+    expect(spaghettiAfterSync.reduce((sum: number, item: { quantity: number }) => sum + Number(item.quantity), 0)).toBe(400);
+    expect(spaghettiAfterSync.find((item: { id: number }) => item.id === manual.body.id)?.is_purchased).toBe(true);
+
+    await user.api.delete(`/api/meals/${meal.body.id}`);
+    const afterPlanRemoval = await sync();
+    expect(afterPlanRemoval.body.map((item: { ingredient_name: string }) => item.ingredient_name)).toEqual(['spaghetti']);
+    expect(afterPlanRemoval.body[0]).toMatchObject({ id: manual.body.id, is_purchased: true });
+  });
+
   it('adds, checks off and removes a manual item', async () => {
     const user = await signUp();
     const added = await user.api.post('/api/grocery').send({ ingredient_name: 'lemons', quantity: 3, unit: 'unit', week_start_date: WEEK_START });

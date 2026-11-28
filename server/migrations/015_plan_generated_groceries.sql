@@ -1,0 +1,2 @@
+ALTER TABLE grocery_list
+  ADD COLUMN IF NOT EXISTS is_plan_generated BOOLEAN NOT NULL DEFAULT FALSE;

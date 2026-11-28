@@ -9,6 +9,7 @@ import { cacheExpiry } from '../utils/recommendationCache';
 import { getExpirationDate } from '../services/shelfLife';
 import { displayName } from '../services/shoppingTerm';
 import { pantryMatcher } from '../services/pantryMatch';
+import { syncPlanGroceryList } from '../services/planGrocery';
 
 // Each row also carries display_name, a tidy name for the list ("c. heavy
 // cream" -> "Heavy cream"). ingredient_name stays the recipe's full line.
@@ -49,7 +50,7 @@ router.post('/generate', async (req: Request, res: Response) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const householdId = req.householdId;
+    const householdId = req.householdId!;
 
     const { week_start_date, week_end_date } = req.body;
 
@@ -57,95 +58,14 @@ router.post('/generate', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'week_start_date and week_end_date are required' });
     }
 
-    // Clear existing grocery list for this week
-    await client.query('DELETE FROM grocery_list WHERE week_start_date = $1 AND household_id = $2', [week_start_date, householdId]);
-
     // Get all scheduled meals for the week
     const mealsResult = await client.query(`
-      SELECT sm.*, r.servings as recipe_servings
+      SELECT sm.recipe_id, sm.servings
       FROM scheduled_meals sm
-      JOIN recipes r ON sm.recipe_id = r.id
       WHERE sm.meal_date >= $1 AND sm.meal_date <= $2 AND sm.household_id = $3
     `, [week_start_date, week_end_date, householdId]);
 
-    const meals = mealsResult.rows;
-
-    // Aggregate ingredients needed — keyed by ingredientId+unit so mismatched
-    // units are kept as separate line items rather than summed incorrectly.
-    const ingredientMap = new Map<string, { ingredientId: number; name: string; quantity: number; unit: string }>();
-
-    for (const meal of meals) {
-      const ingredientsResult = await client.query(`
-        SELECT ri.*, i.name
-        FROM recipe_ingredients ri
-        JOIN ingredients i ON ri.ingredient_id = i.id
-        WHERE ri.recipe_id = $1
-      `, [meal.recipe_id]);
-
-      for (const ing of ingredientsResult.rows) {
-        const scaleFactor = meal.servings / meal.recipe_servings;
-        const scaledQuantity = (ing.quantity || 0) * scaleFactor;
-        const unit = ing.unit || 'unit';
-        const key = `${ing.ingredient_id}_${unit}`;
-
-        if (ingredientMap.has(key)) {
-          ingredientMap.get(key)!.quantity += scaledQuantity;
-        } else {
-          ingredientMap.set(key, {
-            ingredientId: ing.ingredient_id,
-            name: ing.name,
-            quantity: scaledQuantity,
-            unit,
-          });
-        }
-      }
-    }
-
-    // What's already in the pantry. Pantry "Garlic" covers the recipe's
-    // "garlic cloves, minced" (matched on the cleaned name, see pantryMatch).
-    const pantryResult = await client.query(
-      `SELECT p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple
-       FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id WHERE p.household_id = $1`,
-      [householdId]
-    );
-    const findInPantry = pantryMatcher(pantryResult.rows);
-    // Pantry stock left after earlier lines used some: two recipes that each
-    // need 2 cups of broth can't both be covered by the same 2 cups.
-    const pantryLeft = new Map<number, number>();
-
-    // Insert into grocery list (subtract pantry quantities)
-    for (const [, data] of ingredientMap.entries()) {
-      let neededQuantity = data.quantity;
-      const pantryItem = findInPantry(data.ingredientId, data.name);
-
-      // Staples are always on hand. Otherwise, in the same unit, buy only the
-      // shortfall; in a different unit the amounts can't be compared, so
-      // having some at all counts as enough.
-      if (pantryItem?.is_staple) continue;
-      const onHand = pantryItem ? pantryLeft.get(pantryItem.ingredient_id) ?? (Number(pantryItem.quantity) || 0) : 0;
-      if (pantryItem && onHand > 0) {
-        if (pantryItem.unit !== data.unit) continue;
-        neededQuantity = Math.max(0, data.quantity - onHand);
-        pantryLeft.set(pantryItem.ingredient_id, Math.max(0, onHand - data.quantity));
-      }
-
-      if (neededQuantity > 0) {
-        // Get price from grocery_prices
-        const priceResult = await client.query(`
-          SELECT price FROM grocery_prices
-          WHERE ingredient_id = $1 AND store_name = 'Smiths' AND household_id = $2
-          ORDER BY last_updated DESC
-          LIMIT 1
-        `, [data.ingredientId, householdId]);
-
-        const estimatedPrice = priceResult.rows[0]?.price || 0;
-
-        await client.query(`
-          INSERT INTO grocery_list (household_id, ingredient_id, quantity, unit, estimated_price, week_start_date)
-          VALUES ($1, $2, $3, $4, $5, $6)
-        `, [householdId, data.ingredientId, neededQuantity, data.unit, estimatedPrice, week_start_date]);
-      }
-    }
+    await syncPlanGroceryList(client, householdId, mealsResult.rows, week_start_date);
 
     await client.query('COMMIT');
 

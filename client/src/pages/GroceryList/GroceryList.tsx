@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { groceryApi, recommendationsApi, plannerApi, IngredientCombo, BudgetStatus, PriceEstimate, PriceEstimateItem } from '../../services/api';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { addDays, startOfWeek } from 'date-fns';
+import { groceryApi, recommendationsApi, plannerApi, calendarApi, IngredientCombo, BudgetStatus, PriceEstimate, PriceEstimateItem } from '../../services/api';
 import StorePrices from '../../components/StorePrices/StorePrices';
 import { GroceryItem } from '../../types';
 import { getWeekStartDate, getWeekEndDate, formatDate } from '../../utils/dateUtils';
@@ -74,20 +75,53 @@ const GroceryList: React.FC = () => {
   const [budget, setBudget] = useState<BudgetStatus | null>(null);
   const [showReceipt, setShowReceipt] = useState(false);
   const [shoppingMode, setShoppingMode] = useState(false);
+  const [weekDate, setWeekDate] = useState(() => startOfWeek(new Date(), { weekStartsOn: 0 }));
+  const [plannedMealCount, setPlannedMealCount] = useState<number | null>(null);
   const [estimate, setEstimate] = useState<PriceEstimate | null>(null);
   const priceById = useMemo(() => {
     const map = new Map<number, PriceEstimateItem>();
     estimate?.items.forEach((i) => map.set(i.id, i));
     return map;
   }, [estimate]);
-  const weekStartDate = getWeekStartDate();
+  const weekStartDate = formatDate(weekDate);
+  const weekEndDate = getWeekEndDate(weekDate);
+  const currentWeekStartDate = getWeekStartDate();
   const [manualItem, setManualItem] = useState({ name: '', quantity: '1', unit: 'unit' });
+
+  const loadGroceryList = useCallback(async () => {
+    try {
+      setLoading(true);
+      const response = await groceryApi.getList(weekStartDate);
+      setGroceryItems(response.data);
+    } catch (error) {
+      console.error('Error loading grocery list:', error);
+    } finally {
+      setLoading(false);
+    }
+  }, [weekStartDate]);
+
+  const loadPlannedMealCount = useCallback(async () => {
+    setPlannedMealCount(null);
+    try {
+      const response = await calendarApi.getCombined({
+        start_date: weekStartDate,
+        end_date: weekEndDate,
+      });
+      setPlannedMealCount(response.data.filter((item) => item.type === 'meal').length);
+    } catch (error) {
+      console.error('Error loading planned meals:', error);
+      setPlannedMealCount(null);
+    }
+  }, [weekStartDate, weekEndDate]);
 
   useEffect(() => {
     loadGroceryList();
+    loadPlannedMealCount();
+  }, [loadGroceryList, loadPlannedMealCount]);
+
+  useEffect(() => {
     loadIngredientCombos(false); // Only load cached combos
     loadBudget();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const loadBudget = () => {
@@ -134,29 +168,21 @@ const GroceryList: React.FC = () => {
     }
   };
 
-  const loadGroceryList = async () => {
-    try {
-      setLoading(true);
-      const response = await groceryApi.getList(weekStartDate);
-      setGroceryItems(response.data);
-    } catch (error) {
-      console.error('Error loading grocery list:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleGenerate = async () => {
     try {
       setGenerating(true);
       const response = await groceryApi.generate({
         week_start_date: weekStartDate,
-        week_end_date: getWeekEndDate(),
+        week_end_date: weekEndDate,
       });
       setGroceryItems(response.data);
+      showNotification(
+        'success',
+        `Grocery list synced for ${plannedMealCount} planned meal${plannedMealCount === 1 ? '' : 's'}`
+      );
     } catch (error) {
       console.error('Error generating grocery list:', error);
-      showNotification('error', 'Failed to build the list from your meal plan');
+      showNotification('error', 'Failed to sync the list from your meal plan');
     } finally {
       setGenerating(false);
     }
@@ -342,9 +368,43 @@ const GroceryList: React.FC = () => {
       <header className={styles.pageHeader}>
         <div className={styles.titleBlock}>
           <h1>Grocery list</h1>
+          <div className={styles.weekSwitcher} aria-label="Select grocery list week">
+            <button
+              type="button"
+              className={styles.weekStep}
+              onClick={() => setWeekDate((date) => addDays(date, -7))}
+              aria-label="Previous week"
+              title="Previous week"
+            >
+              <Icon name="chevronLeft" size={18} />
+            </button>
+            <strong className={styles.weekRange}>
+              {formatDate(weekDate, 'MMM d')} – {formatDate(weekEndDate, 'MMM d')}
+            </strong>
+            <button
+              type="button"
+              className={styles.weekStep}
+              onClick={() => setWeekDate((date) => addDays(date, 7))}
+              aria-label="Next week"
+              title="Next week"
+            >
+              <Icon name="chevronRight" size={18} />
+            </button>
+            {weekStartDate !== currentWeekStartDate && (
+              <button
+                type="button"
+                className={`btn btn-ghost ${styles.thisWeekButton}`}
+                onClick={() => setWeekDate(startOfWeek(new Date(), { weekStartsOn: 0 }))}
+              >
+                This week
+              </button>
+            )}
+          </div>
           <p className={styles.subtitle}>
-            Week of {formatDate(weekStartDate, 'MMM d')}
-            {total > 0 && <> · {total} item{total === 1 ? '' : 's'}</>}
+            {plannedMealCount === null
+              ? 'Loading planned meals…'
+              : `${plannedMealCount} planned meal${plannedMealCount === 1 ? '' : 's'}`}
+            {total > 0 && <> · {total} grocery item{total === 1 ? '' : 's'}</>}
             {totalEstimatedCost > 0 && <> · about ${totalEstimatedCost.toFixed(2)}</>}
           </p>
           {budget && (
@@ -361,9 +421,18 @@ const GroceryList: React.FC = () => {
           />
         </div>
         <div className={styles.toolbar}>
-          <button onClick={handleGenerate} className="btn btn-secondary" disabled={generating} title="Add ingredients for this week's planned meals">
+          <button
+            onClick={handleGenerate}
+            className="btn btn-secondary"
+            disabled={generating || plannedMealCount === null || plannedMealCount === 0}
+            title={plannedMealCount === 0
+              ? 'No meals are planned for this week'
+              : 'Sync planned ingredients while keeping manual and checked items'}
+          >
             <Icon name="calendar" size={17} />
-            <span className={styles.toolLabel}>{generating ? 'Building…' : 'From meal plan'}</span>
+            <span className={styles.toolLabel}>
+              {generating ? 'Syncing…' : plannedMealCount === 0 ? 'No meals planned' : total === 0 ? 'Build from plan' : 'Sync from plan'}
+            </span>
           </button>
           {total > 0 && (
             <>
@@ -443,7 +512,9 @@ const GroceryList: React.FC = () => {
           <Icon name="cart" size={28} className={styles.emptyIcon} />
           <p>Your list is empty.</p>
           <p className={styles.emptyHint}>
-            Add items above, use "From meal plan" to pull in this week's recipes, or add missing ingredients from any recipe page.
+            {plannedMealCount === 0
+              ? 'No meals are planned for this week. Choose another week or add meals to your plan; the grocery list will be ready here.'
+              : 'Build a list from this week’s planned meals, add items above, or add ingredients from a recipe page.'}
           </p>
         </div>
       ) : (

@@ -1,7 +1,7 @@
 import express, { Request, Response } from 'express';
 import pool, { releaseClient } from '../config/database';
 import { receiptSpend } from './budget';
-import { pantryMatcher } from '../services/pantryMatch';
+import { syncPlanGroceryList } from '../services/planGrocery';
 import {
   PlannerGoals, PlanMeal, Slot, SLOTS,
   loadContext, generatePlan, alternatives, summarize, recipeCard, addDays, weekStart, sortMeals, PlannerContext,
@@ -261,7 +261,7 @@ router.post('/commit', async (req: Request, res: Response) => {
     let groceryAdded = 0;
     const listWeek = weekStart(goals.start_date);
     if (addToGrocery && meals.length > 0) {
-      groceryAdded = await addMealsToGrocery(client, householdId, meals, listWeek);
+      groceryAdded = await syncPlanGroceryList(client, householdId, meals, listWeek, { refreshGeneratedRows: false });
     }
 
     await client.query('COMMIT');
@@ -274,89 +274,5 @@ router.post('/commit', async (req: Request, res: Response) => {
     await releaseClient(client);
   }
 });
-
-// Spellings of the same unit, so "2 cups" and "0.75 cup" end up on one line.
-const UNIT_ALIASES: Record<string, string> = {
-  cups: 'cup', c: 'cup',
-  tablespoon: 'tbsp', tablespoons: 'tbsp', tbs: 'tbsp', tbsps: 'tbsp',
-  teaspoon: 'tsp', teaspoons: 'tsp', tsps: 'tsp',
-  ounce: 'oz', ounces: 'oz', pound: 'lb', pounds: 'lb', lbs: 'lb',
-  gram: 'g', grams: 'g', kilogram: 'kg', kilograms: 'kg',
-  cloves: 'clove', cans: 'can', pinches: 'pinch', slices: 'slice', sprigs: 'sprig', stalks: 'stalk',
-  units: 'unit', count: 'unit', whole: 'unit', '': 'unit',
-};
-const normUnit = (u: string) => {
-  const k = String(u || '').toLowerCase().trim().replace(/\.$/, '');
-  return UNIT_ALIASES[k] ?? k;
-};
-
-/**
- * Add what the meals need to one grocery list (one shopping trip), scaled to
- * servings, minus what the pantry already covers. Staples are skipped.
- * Returns how many list rows were added or topped up.
- */
-async function addMealsToGrocery(
-  client: import('pg').PoolClient, householdId: number, meals: PlanMeal[], week: string
-): Promise<number> {
-  const recipeIds = Array.from(new Set(meals.map((m) => m.recipe_id)));
-  const ingRes = await client.query(
-    `SELECT ri.recipe_id, ri.ingredient_id, i.name, COALESCE(ri.quantity, 0) AS quantity, COALESCE(ri.unit, 'unit') AS unit, r.servings
-     FROM recipe_ingredients ri JOIN recipes r ON r.id = ri.recipe_id JOIN ingredients i ON i.id = ri.ingredient_id
-     WHERE ri.recipe_id = ANY($1) AND r.household_id = $2`,
-    [recipeIds, householdId]
-  );
-  const needed = new Map<string, { ingredientId: number; name: string; unit: string; quantity: number }>();
-  for (const m of meals) {
-    for (const ing of ingRes.rows.filter((r) => r.recipe_id === m.recipe_id)) {
-      const scale = m.servings / Math.max(1, Number(ing.servings) || 1);
-      const unit = normUnit(ing.unit);
-      const key = `${ing.ingredient_id}|${unit}`;
-      const entry = needed.get(key) ?? { ingredientId: ing.ingredient_id, name: ing.name, unit, quantity: 0 };
-      entry.quantity += Number(ing.quantity) * scale;
-      needed.set(key, entry);
-    }
-  }
-
-  // Pantry "Garlic" covers a recipe's "garlic cloves, minced" (see pantryMatch).
-  const pantryRes = await client.query(
-    `SELECT p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple
-     FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id WHERE p.household_id = $1`,
-    [householdId]
-  );
-  const findInPantry = pantryMatcher(pantryRes.rows);
-  // Stock left after earlier lines used some, so one jar isn't counted twice.
-  const pantryLeft = new Map<number, number>();
-
-  let touched = 0;
-  for (const item of Array.from(needed.values())) {
-    const p = findInPantry(item.ingredientId, item.name);
-    let qty = Math.round(item.quantity * 100) / 100;
-    if (p?.is_staple) continue;
-    const onHand = p ? pantryLeft.get(p.ingredient_id) ?? (Number(p.quantity) || 0) : 0;
-    if (p && onHand > 0) {
-      // Same unit: buy only the shortfall. Different unit: can't compare, so trust the pantry.
-      if (normUnit(p.unit) !== item.unit) continue;
-      pantryLeft.set(p.ingredient_id, Math.max(0, onHand - qty));
-      qty = Math.max(0, qty - onHand);
-      if (qty <= 0) continue;
-    }
-
-    const existing = await client.query(
-      `SELECT id FROM grocery_list WHERE household_id = $1 AND week_start_date = $2 AND ingredient_id = $3 AND COALESCE(unit, 'unit') = $4`,
-      [householdId, week, item.ingredientId, item.unit]
-    );
-    if (existing.rows.length) {
-      await client.query('UPDATE grocery_list SET quantity = COALESCE(quantity, 0) + $1 WHERE id = $2', [qty, existing.rows[0].id]);
-    } else {
-      await client.query(
-        `INSERT INTO grocery_list (household_id, ingredient_id, quantity, unit, estimated_price, week_start_date, is_purchased)
-         VALUES ($1, $2, $3, $4, 0, $5, false)`,
-        [householdId, item.ingredientId, qty || null, item.unit, week]
-      );
-    }
-    touched++;
-  }
-  return touched;
-}
 
 export default router;

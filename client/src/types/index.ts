@@ -138,6 +138,7 @@ export interface GroceryItem {
   estimated_price?: number;
   store_price?: number;
   is_purchased: boolean;
+  is_plan_generated?: boolean;
   week_start_date: string;
   created_at?: string;
 }

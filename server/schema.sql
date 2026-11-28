@@ -137,6 +137,7 @@ CREATE TABLE IF NOT EXISTS grocery_list (
     unit VARCHAR(50),
     estimated_price DECIMAL(10, 2),
     is_purchased BOOLEAN DEFAULT FALSE,
+    is_plan_generated BOOLEAN NOT NULL DEFAULT FALSE,
     week_start_date DATE NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
