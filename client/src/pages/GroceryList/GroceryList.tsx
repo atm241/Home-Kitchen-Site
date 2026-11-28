@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { addDays, startOfWeek } from 'date-fns';
+import { addDays, isValid, startOfWeek } from 'date-fns';
+import { useLocation } from 'react-router-dom';
 import { groceryApi, recommendationsApi, plannerApi, calendarApi, IngredientCombo, BudgetStatus, PriceEstimate, PriceEstimateItem } from '../../services/api';
 import StorePrices from '../../components/StorePrices/StorePrices';
 import { GroceryItem } from '../../types';
-import { getWeekStartDate, getWeekEndDate, formatDate } from '../../utils/dateUtils';
+import { getWeekStartDate, getWeekEndDate, formatDate, parseDate } from '../../utils/dateUtils';
 import Icon from '../../components/Icon/Icon';
 import LogReceiptDialog from '../../components/LogReceipt/LogReceiptDialog';
 import styles from './GroceryList.module.css';
@@ -66,6 +67,8 @@ const groupByCategory = (items: GroceryItem[]) => {
 };
 
 const GroceryList: React.FC = () => {
+  const location = useLocation();
+  const requestedWeekStart = (location.state as { weekStartDate?: unknown } | null)?.weekStartDate;
   const [groceryItems, setGroceryItems] = useState<GroceryItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -75,7 +78,10 @@ const GroceryList: React.FC = () => {
   const [budget, setBudget] = useState<BudgetStatus | null>(null);
   const [showReceipt, setShowReceipt] = useState(false);
   const [shoppingMode, setShoppingMode] = useState(false);
-  const [weekDate, setWeekDate] = useState(() => startOfWeek(new Date(), { weekStartsOn: 0 }));
+  const [weekDate, setWeekDate] = useState(() => {
+    const requestedDate = typeof requestedWeekStart === 'string' ? parseDate(requestedWeekStart) : new Date();
+    return startOfWeek(isValid(requestedDate) ? requestedDate : new Date(), { weekStartsOn: 0 });
+  });
   const [plannedMealCount, setPlannedMealCount] = useState<number | null>(null);
   const [estimate, setEstimate] = useState<PriceEstimate | null>(null);
   const priceById = useMemo(() => {

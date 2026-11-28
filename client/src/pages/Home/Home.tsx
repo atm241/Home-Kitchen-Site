@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { addDays } from 'date-fns';
-import { calendarApi, mealsApi, budgetApi, pantryApi, plannerApi, MonthlyBudget, UseItUpResult, BudgetHistoryMonth, PlannerStatus } from '../../services/api';
+import { calendarApi, mealsApi, budgetApi, pantryApi, plannerApi, groceryApi, MonthlyBudget, UseItUpResult, BudgetHistoryMonth, PlannerStatus } from '../../services/api';
 import { CombinedCalendarItem } from '../../types';
 import {
   getWeekDays,
@@ -38,6 +38,8 @@ const Home: React.FC = () => {
   const [weekItems, setWeekItems] = useState<CombinedCalendarItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [clearing, setClearing] = useState(false);
+  const [addingToGrocery, setAddingToGrocery] = useState(false);
+  const [groceryError, setGroceryError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [monthlyBudget, setMonthlyBudget] = useState<MonthlyBudget | null>(null);
   const [useItUp, setUseItUp] = useState<UseItUpResult | null>(null);
@@ -121,6 +123,23 @@ const Home: React.FC = () => {
       setLoadError("Couldn't clear this week. Check your connection and try again.");
     } finally {
       setClearing(false);
+    }
+  };
+
+  const handleShopForWeek = async () => {
+    setAddingToGrocery(true);
+    setGroceryError(null);
+    try {
+      await groceryApi.generate({
+        week_start_date: weekStartDate,
+        week_end_date: weekEndDate,
+      });
+      navigate('/grocery', { state: { weekStartDate } });
+    } catch (error) {
+      console.error('Error adding planned meals to grocery list:', error);
+      setGroceryError("Couldn't add this week's ingredients to your grocery list. Try again.");
+    } finally {
+      setAddingToGrocery(false);
     }
   };
 
@@ -277,14 +296,15 @@ const Home: React.FC = () => {
 
           {meals.length > 0 && (
             <div className={styles.weekFooter}>
-              <Link to="/grocery" className="btn btn-primary">
-                <Icon name="cart" size={17} /> Shop for this week
-              </Link>
+              <button type="button" className="btn btn-primary" onClick={handleShopForWeek} disabled={addingToGrocery}>
+                <Icon name="cart" size={17} /> {addingToGrocery ? 'Adding to grocery list…' : 'Shop for this week'}
+              </button>
               <Link to="/history" className="btn btn-ghost">
                 <Icon name="clock" size={16} /> Cook history
               </Link>
             </div>
           )}
+          {groceryError && <p className={styles.groceryError} role="alert">{groceryError}</p>}
         </section>
 
         <aside className={styles.side}>
