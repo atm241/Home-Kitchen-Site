@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { pantryMatcher } from './pantryMatch';
+import { pantryKey, pantryMatcher, PantryRow } from './pantryMatch';
 
 interface PlannedMeal {
   recipe_id: number;
@@ -20,7 +20,8 @@ const UNIT_ALIASES: Record<string, string> = {
   ounce: 'oz', ounces: 'oz', pound: 'lb', pounds: 'lb', lbs: 'lb',
   gram: 'g', grams: 'g', kilogram: 'kg', kilograms: 'kg',
   cloves: 'clove', cans: 'can', pinches: 'pinch', slices: 'slice', sprigs: 'sprig', stalks: 'stalk',
-  units: 'unit', count: 'unit', whole: 'unit', '': 'unit',
+  units: 'unit', count: 'unit', whole: 'unit', each: 'unit', piece: 'unit', pieces: 'unit',
+  breast: 'unit', breasts: 'unit', item: 'unit', items: 'unit', '': 'unit',
 };
 
 const normalizeUnit = (unit: string | null | undefined) => {
@@ -76,12 +77,26 @@ export async function syncPlanGroceryList(
 
   const pantry = await client.query(
     `SELECT p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple
-     FROM pantry p
-     JOIN ingredients i ON i.id = p.ingredient_id
-     WHERE p.household_id = $1`,
+     FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id
+     WHERE p.household_id = $1
+     UNION ALL
+     SELECT f.ingredient_id, i.name, f.quantity, f.unit, false AS is_staple
+     FROM freezer_items f JOIN ingredients i ON i.id = f.ingredient_id
+     WHERE f.household_id = $1`,
     [householdId]
   );
-  const findInPantry = pantryMatcher(pantry.rows);
+  const combinedStock = new Map<string, PantryRow>();
+  for (const row of pantry.rows) {
+    const key = `${pantryKey(row.name)}|${normalizeUnit(row.unit)}`;
+    const existing = combinedStock.get(key);
+    if (existing) {
+      existing.quantity = (Number(existing.quantity) || 0) + (Number(row.quantity) || 0);
+      existing.is_staple = existing.is_staple || row.is_staple;
+    } else {
+      combinedStock.set(key, { ...row, quantity: Number(row.quantity) || 0 });
+    }
+  }
+  const findInPantry = pantryMatcher(Array.from(combinedStock.values()));
   const pantryLeft = new Map<number, number>();
 
   const list = await client.query(

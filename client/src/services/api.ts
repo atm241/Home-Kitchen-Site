@@ -221,6 +221,34 @@ export interface BarcodeProduct {
   imageUrl: string | null;
 }
 
+export interface FreezerItem {
+  id: number;
+  ingredient_id: number;
+  ingredient_name: string;
+  category?: string;
+  quantity: number;
+  unit: string;
+  frozen_on: string;
+  thaw_lead_days: number;
+}
+
+export interface ThawReminder {
+  meal_id: number;
+  recipe_id: number;
+  recipe_name: string;
+  meal_date: string;
+  meal_type: string | null;
+  thaw_date: string;
+  freezer_item_id: number;
+  ingredient_name: string;
+  quantity_to_thaw: number | null;
+  unit: string | null;
+  quantity_in_freezer: number;
+  freezer_unit: string;
+  enough_in_freezer: boolean | null;
+  thaw_lead_days: number;
+}
+
 // Pantry
 export const pantryApi = {
   getAll: () => api.get<PantryItem[]>('/pantry'),
@@ -228,6 +256,14 @@ export const pantryApi = {
   add: (item: Partial<PantryItem>) => api.post<PantryItem>('/pantry', item),
   update: (id: number, item: Partial<PantryItem>) => api.put<PantryItem>(`/pantry/${id}`, item),
   remove: (id: number) => api.delete(`/pantry/${id}`),
+  getFreezer: () => api.get<FreezerItem[]>('/pantry/freezer'),
+  addToFreezer: (item: Omit<FreezerItem, 'id' | 'ingredient_name' | 'category'>) =>
+    api.post<FreezerItem>('/pantry/freezer', item),
+  updateFreezer: (id: number, item: Pick<FreezerItem, 'quantity' | 'unit' | 'frozen_on' | 'thaw_lead_days'>) =>
+    api.put<FreezerItem>(`/pantry/freezer/${id}`, item),
+  removeFromFreezer: (id: number) => api.delete(`/pantry/freezer/${id}`),
+  getThawReminders: (startDate: string, endDate: string) =>
+    api.get<ThawReminder[]>('/pantry/thaw-reminders', { params: { start_date: startDate, end_date: endDate } }),
   addServings: (data: { scheduled_meal_id: number; servings_made: number; date_made: string }) =>
     api.post('/pantry/add-servings', data),
   consumeServings: (data: { meal_portion_id: number; servings_consumed: number }) =>
@@ -443,6 +479,9 @@ export interface PlanRecipeCard {
   total_time: number | null;
   is_favorite: boolean;
   pantry_share: number;
+  estimated_cost: number | null;
+  priced_ingredients: number;
+  unpriced_ingredients: number;
 }
 
 export interface PlanDay {
@@ -463,6 +502,9 @@ export interface PlanSummary {
   planned_days: number;
   items_to_buy: number;
   distinct_recipes: number;
+  estimated_grocery_cost: number;
+  priced_ingredients: number;
+  unpriced_ingredients: number;
   used_goals: { calories: number | null; protein: number | null; fiber: number | null; carbs: number | null; fat: number | null };
 }
 
@@ -514,6 +556,21 @@ export interface StoreChoice {
   name: string;
 }
 
+export interface RecipePriceEstimate {
+  meal_id: number;
+  recipe_id: number;
+  recipe_servings: number;
+  estimated_cost: number | null;
+  priced_ingredients: number;
+  unpriced_ingredients: number;
+}
+
+export interface RecipePriceEstimates {
+  configured: boolean;
+  store: StoreChoice | null;
+  items: RecipePriceEstimate[];
+}
+
 export interface StoreSearchResult extends StoreChoice {
   chain: string;
   address: string;
@@ -542,4 +599,6 @@ export const storesApi = {
   clear: () => api.delete<{ store: null }>('/stores/mine'),
   estimate: (weekStartDate: string) =>
     api.get<PriceEstimate>('/stores/estimate', { params: { week_start_date: weekStartDate } }),
+  recipeEstimates: (weekStartDate: string) =>
+    api.get<RecipePriceEstimates>('/stores/recipe-estimates', { params: { week_start_date: weekStartDate } }),
 };

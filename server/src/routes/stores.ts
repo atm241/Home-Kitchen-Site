@@ -2,6 +2,7 @@
 import express, { Request, Response } from 'express';
 import pool from '../config/database';
 import { KrogerError, findStores, krogerConfigured, priceItems } from '../services/krogerService';
+import { shoppingTerm } from '../services/shoppingTerm';
 
 const router = express.Router();
 
@@ -108,6 +109,90 @@ router.get('/estimate', async (req: Request, res: Response) => {
     });
   } catch (error) {
     sendError(res, error, 'Failed to estimate prices');
+  }
+});
+
+// Estimate each scheduled recipe as one package of each distinct matched
+// ingredient, matching the grocery-list estimate's package-based approach.
+router.get('/recipe-estimates', async (req: Request, res: Response) => {
+  const week = String(req.query.week_start_date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(week)) return res.status(400).json({ error: 'week_start_date is required' });
+  try {
+    const store = await householdStore(req.householdId!);
+    if (!krogerConfigured() || !store) {
+      return res.json({ configured: krogerConfigured(), store, items: [] });
+    }
+
+    const meals = await pool.query(
+      `SELECT sm.id AS meal_id, sm.recipe_id, r.servings AS recipe_servings,
+              ri.ingredient_id, i.name
+       FROM scheduled_meals sm
+       JOIN recipes r ON r.id = sm.recipe_id AND r.household_id = sm.household_id
+       LEFT JOIN recipe_ingredients ri ON ri.recipe_id = r.id
+       LEFT JOIN ingredients i ON i.id = ri.ingredient_id
+       WHERE sm.household_id = $1 AND sm.meal_date BETWEEN $2::date AND $2::date + 6
+       ORDER BY sm.id, ri.ingredient_id`,
+      [req.householdId, week]
+    );
+
+    const ingredientItems = new Map<number, { id: number; name: string }>();
+    for (const row of meals.rows) {
+      if (row.ingredient_id && row.name && shoppingTerm(row.name)) {
+        ingredientItems.set(Number(row.ingredient_id), { id: Number(row.ingredient_id), name: row.name });
+      }
+    }
+    const priced = await priceItems(store.locationId, Array.from(ingredientItems.values()));
+    const matchesById = new Map(priced.map((item) => [item.id, item.match]));
+
+    const byMeal = new Map<number, {
+      recipe_id: number;
+      recipe_servings: number;
+      products: Set<string>;
+      cost: number;
+      priced_ingredients: number;
+      unpriced_ingredients: number;
+    }>();
+    for (const row of meals.rows) {
+      const mealId = Number(row.meal_id);
+      const estimate = byMeal.get(mealId) ?? {
+        recipe_id: Number(row.recipe_id),
+        recipe_servings: Math.max(1, Number(row.recipe_servings) || 1),
+        products: new Set<string>(),
+        cost: 0,
+        priced_ingredients: 0,
+        unpriced_ingredients: 0,
+      };
+      if (row.ingredient_id && row.name && shoppingTerm(row.name)) {
+        const match = matchesById.get(Number(row.ingredient_id));
+        if (match) {
+          estimate.priced_ingredients++;
+          if (!estimate.products.has(match.productId)) {
+            estimate.products.add(match.productId);
+            estimate.cost += match.price;
+          }
+        } else {
+          estimate.unpriced_ingredients++;
+        }
+      }
+      byMeal.set(mealId, estimate);
+    }
+
+    res.json({
+      configured: true,
+      store,
+      items: Array.from(byMeal, ([meal_id, estimate]) => ({
+        meal_id,
+        recipe_id: estimate.recipe_id,
+        recipe_servings: estimate.recipe_servings,
+        estimated_cost: estimate.priced_ingredients
+          ? Math.round(estimate.cost * 100) / 100
+          : null,
+        priced_ingredients: estimate.priced_ingredients,
+        unpriced_ingredients: estimate.unpriced_ingredients,
+      })),
+    });
+  } catch (error) {
+    sendError(res, error, 'Failed to estimate recipe prices');
   }
 });
 

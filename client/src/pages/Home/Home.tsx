@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { addDays } from 'date-fns';
-import { calendarApi, mealsApi, budgetApi, pantryApi, plannerApi, groceryApi, MonthlyBudget, UseItUpResult, BudgetHistoryMonth, PlannerStatus } from '../../services/api';
+import { calendarApi, mealsApi, budgetApi, pantryApi, plannerApi, groceryApi, storesApi, MonthlyBudget, UseItUpResult, BudgetHistoryMonth, PlannerStatus, RecipePriceEstimate, ThawReminder } from '../../services/api';
 import { CombinedCalendarItem } from '../../types';
 import {
   getWeekDays,
@@ -9,6 +9,7 @@ import {
   getWeekStartDate,
   getWeekEndDate,
   isSameDayUtil,
+  parseDate,
 } from '../../utils/dateUtils';
 import Icon from '../../components/Icon/Icon';
 import ViewToggle from '../../components/ViewToggle/ViewToggle';
@@ -28,6 +29,15 @@ const mealTone = (mealType?: string) => {
 
 const money = (n: number) => `$${n.toFixed(0)}`;
 
+const thawQuantityLabel = (reminder: ThawReminder) => {
+  if (reminder.quantity_to_thaw === null) return reminder.ingredient_name;
+  const unit = reminder.unit || reminder.freezer_unit;
+  if (['unit', 'count', 'each', 'piece', 'pieces', 'breast', 'breasts'].includes(unit.toLowerCase())) {
+    return `${reminder.quantity_to_thaw} ${reminder.ingredient_name}`;
+  }
+  return `${reminder.quantity_to_thaw} ${unit} ${reminder.ingredient_name}`;
+};
+
 const Home: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -40,10 +50,17 @@ const Home: React.FC = () => {
   const [clearing, setClearing] = useState(false);
   const [addingToGrocery, setAddingToGrocery] = useState(false);
   const [groceryError, setGroceryError] = useState<string | null>(null);
+  const [sortByCost, setSortByCost] = useState(false);
+  const [recipePrices, setRecipePrices] = useState<RecipePriceEstimate[]>([]);
+  const [priceStore, setPriceStore] = useState<{ configured: boolean; name: string | null } | null>(null);
+  const [loadingRecipePrices, setLoadingRecipePrices] = useState(false);
+  const [recipePriceError, setRecipePriceError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [monthlyBudget, setMonthlyBudget] = useState<MonthlyBudget | null>(null);
   const [useItUp, setUseItUp] = useState<UseItUpResult | null>(null);
   const [budgetHistory, setBudgetHistory] = useState<BudgetHistoryMonth[]>([]);
+  const [thawReminders, setThawReminders] = useState<ThawReminder[]>([]);
+  const [thawReminderError, setThawReminderError] = useState(false);
 
   const today = new Date();
   const anchor = addDays(today, weekOffset * 7);
@@ -51,6 +68,8 @@ const Home: React.FC = () => {
   const weekStartDate = getWeekStartDate(anchor);
   const weekEndDate = getWeekEndDate(anchor);
   const currentMonth = formatDate(today, 'yyyy-MM');
+  const reminderStartDate = formatDate(today);
+  const reminderEndDate = formatDate(addDays(today, 90));
 
   const loadWeek = useCallback(async () => {
     try {
@@ -68,6 +87,47 @@ const Home: React.FC = () => {
   useEffect(() => {
     loadWeek();
   }, [loadWeek]);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingRecipePrices(true);
+    setRecipePrices([]);
+    setPriceStore(null);
+    setRecipePriceError(null);
+    storesApi.recipeEstimates(weekStartDate)
+      .then(({ data }) => {
+        if (!active) return;
+        setRecipePrices(data.items);
+        setPriceStore({ configured: data.configured, name: data.store?.name ?? null });
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.error('Error loading recipe price estimates:', error);
+        setRecipePriceError("Couldn't load recipe price estimates.");
+      })
+      .finally(() => {
+        if (active) setLoadingRecipePrices(false);
+      });
+    return () => { active = false; };
+  }, [weekStartDate]);
+
+  useEffect(() => {
+    let active = true;
+    pantryApi.getThawReminders(reminderStartDate, reminderEndDate)
+      .then(({ data }) => {
+        if (active) {
+          setThawReminders(data);
+          setThawReminderError(false);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          console.error('Error loading thaw reminders:', error);
+          setThawReminderError(true);
+        }
+      });
+    return () => { active = false; };
+  }, [reminderStartDate, reminderEndDate]);
 
   // Side cards only depend on today, so load them once.
   useEffect(() => {
@@ -89,8 +149,29 @@ const Home: React.FC = () => {
       .sort((a, b) => (MEAL_ORDER[a.meal_type?.toLowerCase() ?? ''] ?? 9) - (MEAL_ORDER[b.meal_type?.toLowerCase() ?? ''] ?? 9));
 
   const meals = weekItems.filter((i) => i.type === 'meal');
+  const recipePriceByMealId = new Map(recipePrices.map((item) => [item.meal_id, item]));
+  const thawByMealId = new Map<number, ThawReminder[]>();
+  for (const reminder of thawReminders) {
+    const mealReminders = thawByMealId.get(reminder.meal_id) ?? [];
+    mealReminders.push(reminder);
+    thawByMealId.set(reminder.meal_id, mealReminders);
+  }
+  const dueThawReminders = thawReminders.filter(
+    (reminder) => reminder.thaw_date <= reminderStartDate && reminder.meal_date >= reminderStartDate
+  );
   const weekCalories = meals.reduce((sum, item) => sum + (Number(item.calories) || 0), 0);
   const plannedDays = weekDays.filter((d) => getItemsForDay(d).length > 0).length;
+  const displayDays = sortByCost
+    ? [...meals]
+      .sort((a, b) => {
+        const aCost = recipePriceByMealId.get(a.id)?.estimated_cost;
+        const bCost = recipePriceByMealId.get(b.id)?.estimated_cost;
+        if (aCost === null || aCost === undefined) return bCost === null || bCost === undefined ? a.date.localeCompare(b.date) : 1;
+        if (bCost === null || bCost === undefined) return -1;
+        return aCost - bCost || a.date.localeCompare(b.date);
+      })
+      .map((item) => ({ key: `meal-${item.id}`, day: parseDate(item.date), items: [item] }))
+    : weekDays.map((day) => ({ key: day.toISOString(), day, items: getItemsForDay(day) }));
 
   const handleAddMeal = (day: Date) => {
     navigate('/calendar', { state: { selectedDate: day.toISOString() } });
@@ -189,6 +270,17 @@ const Home: React.FC = () => {
             </button>
           </div>
           <ViewToggle current="week" />
+          <label className={styles.sortControl}>
+            <span>Sort</span>
+            <select
+              aria-label="Sort planned meals"
+              value={sortByCost ? 'cost' : 'day'}
+              onChange={(event) => setSortByCost(event.target.value === 'cost')}
+            >
+              <option value="day">By day</option>
+              <option value="cost">Lowest cost</option>
+            </select>
+          </label>
           <Link to="/plan/auto" className="btn btn-primary">
             <Icon name="sparkle" size={17} /> <span className={styles.toolLabel}>Auto-plan</span>
           </Link>
@@ -204,6 +296,36 @@ const Home: React.FC = () => {
           </span>
           {planSaved.grocery_added > 0 && <Link to="/grocery" className={styles.savedLink}>Open grocery list</Link>}
         </div>
+      )}
+
+      {thawReminderError && (
+        <div className={styles.thawError} role="status">
+          Couldn't load freezer reminders. Check your connection or open the pantry to review freezer items.
+          {' '}<Link to="/pantry">Open pantry</Link>
+        </div>
+      )}
+      {dueThawReminders.length > 0 && (
+        <section className={styles.thawStrip} aria-label="Thaw reminders">
+          <div className={styles.thawStripTitle}>
+            <Icon name="clock" size={18} />
+            <strong>Move from freezer to fridge</strong>
+          </div>
+          <ul>
+            {dueThawReminders.slice(0, 5).map((reminder) => (
+              <li key={`${reminder.meal_id}-${reminder.freezer_item_id}`}>
+                <span>
+                  {thawQuantityLabel(reminder)}
+                  {' '}for <Link to={`/recipes/${reminder.recipe_id}`}>{reminder.recipe_name}</Link>
+                  {' '}({formatDate(parseDate(reminder.meal_date), 'EEE, MMM d')})
+                  {reminder.enough_in_freezer === false && (
+                    <span className={styles.thawShortfall}> · only {reminder.quantity_in_freezer} {reminder.freezer_unit} recorded</span>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {dueThawReminders.length > 5 && <Link to="/pantry">See all freezer items</Link>}
+        </section>
       )}
 
       {planner && !planner.saved && !planSaved && (
@@ -229,13 +351,25 @@ const Home: React.FC = () => {
 
       <div className={styles.layout}>
         <section className={styles.week} aria-label="Meals by day">
-          {weekDays.map((day) => {
-            const items = getItemsForDay(day);
+          {meals.length > 0 && (
+            <div className={styles.costHint} role="status">
+              {recipePriceError
+                ? recipePriceError
+                : loadingRecipePrices
+                  ? 'Checking recipe prices…'
+                  : priceStore?.name
+                    ? `Approximate package prices from ${priceStore.name}; shared ingredients can appear in more than one recipe total.`
+                    : priceStore?.configured
+                      ? 'Choose a store on your grocery list to see recipe price estimates.'
+                      : 'Store prices are not configured, so recipe costs are unavailable.'}
+            </div>
+          )}
+          {displayDays.map(({ key, day, items }) => {
             const isToday = isSameDayUtil(day, today);
             const dayCalories = items.reduce((t, i) => t + (Number(i.calories) || 0), 0);
 
             return (
-              <div key={day.toISOString()} className={`${styles.dayRow} ${isToday ? styles.today : ''}`}>
+              <div key={key} className={`${styles.dayRow} ${isToday ? styles.today : ''}`}>
                 <div className={styles.dayLabel}>
                   <span className={styles.dayName}>{formatDate(day, 'EEE')}</span>
                   <span className={styles.dayNum}>{formatDate(day, 'd')}</span>
@@ -264,6 +398,29 @@ const Home: React.FC = () => {
                               ].filter(Boolean).join(' · ')}
                             </span>
                           )}
+                          {item.type === 'meal' && item.recipe_id && (
+                            <span className={styles.mealCost}>
+                              {(() => {
+                                const estimate = recipePriceByMealId.get(item.id);
+                                if (!estimate) return loadingRecipePrices ? 'Estimating cost…' : 'Cost unavailable';
+                                if (estimate.estimated_cost === null) return `Cost unavailable · ${estimate.unpriced_ingredients} ingredients unpriced`;
+                                const perServing = estimate.estimated_cost / estimate.recipe_servings;
+                                return `~$${estimate.estimated_cost.toFixed(2)} per recipe · ~$${perServing.toFixed(2)} per serving${
+                                  estimate.unpriced_ingredients ? ` · ${estimate.unpriced_ingredients} unpriced` : ''
+                                }`;
+                              })()}
+                            </span>
+                          )}
+                          {item.type === 'meal' && thawByMealId.get(item.id)?.map((reminder) => (
+                            <span key={reminder.freezer_item_id} className={styles.mealThaw}>
+                              <Icon name="clock" size={13} />
+                              {reminder.thaw_date <= reminderStartDate
+                                ? 'Thaw now'
+                                : `Thaw ${formatDate(parseDate(reminder.thaw_date), 'EEE, MMM d')}`}
+                              {` · ${thawQuantityLabel(reminder)}`}
+                              {reminder.enough_in_freezer === false && ` · only ${reminder.quantity_in_freezer} ${reminder.freezer_unit} recorded`}
+                            </span>
+                          ))}
                         </div>
                         {item.type === 'meal' && (
                           <button

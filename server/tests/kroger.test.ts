@@ -5,7 +5,7 @@ import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import pool from '../src/config/database';
 import { priceItems, findStores, resetKrogerToken } from '../src/services/krogerService';
-import { signUp } from './helpers';
+import { createRecipe, signUp } from './helpers';
 
 const LOCATION = 'TEST0001';
 const calls = { token: 0, products: 0 };
@@ -159,6 +159,45 @@ describe('/api/stores', () => {
     estimate = (await user.api.get(`/api/stores/estimate?week_start_date=${week}`)).body;
     expect(estimate.total).toBeCloseTo(2.99 + 4.49, 2);
     expect(estimate.items.map((i: { name: string }) => i.name)).not.toContain('lemons');
+  });
+
+  it('estimates each planned recipe from its matched ingredient packages', async () => {
+    const user = await signUp();
+    await user.api.put('/api/stores/mine').send({ locationId: LOCATION, name: "Smith's Sugar House" });
+    const week = '2026-11-16';
+    const recipeId = await createRecipe(user, 'Recipe price test');
+
+    const ingredients: Array<{ id: number }> = [];
+    for (const name of ['strawberries', 'lemons', 'kosher salt']) {
+      const result = await pool.query(
+        `INSERT INTO ingredients (household_id, name, category)
+         VALUES ($1, $2, 'Other') RETURNING id`,
+        [user.householdId, name]
+      );
+      ingredients.push(result.rows[0]);
+    }
+    for (const ingredient of ingredients) {
+      await pool.query(
+        'INSERT INTO recipe_ingredients (recipe_id, ingredient_id, quantity, unit) VALUES ($1, $2, 1, $3)',
+        [recipeId, ingredient.id, 'unit']
+      );
+    }
+    await pool.query(
+      `INSERT INTO scheduled_meals (household_id, recipe_id, meal_date, meal_type, servings)
+       VALUES ($1, $2, $3, 'dinner', 2)`,
+      [user.householdId, recipeId, week]
+    );
+
+    const response = await user.api.get(`/api/stores/recipe-estimates?week_start_date=${week}`);
+    expect(response.status).toBe(200);
+    expect(response.body.items).toHaveLength(1);
+    expect(response.body.items[0]).toMatchObject({
+      recipe_id: recipeId,
+      recipe_servings: 2,
+      estimated_cost: 8.27,
+      priced_ingredients: 3,
+      unpriced_ingredients: 2,
+    });
   });
 
   it('rejects a malformed store id', async () => {

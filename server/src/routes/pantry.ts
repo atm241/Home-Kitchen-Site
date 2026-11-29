@@ -7,10 +7,220 @@ import { lookupBarcode } from '../services/barcodeService';
 import { getExpirationDate } from '../services/shelfLife';
 import { reserveAiCall } from '../services/aiQuota';
 import { ImportError } from '../services/videoRecipeImporter';
+import { pantryMatcher, PantryRow } from '../services/pantryMatch';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
 const router = express.Router();
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const isDate = (value: string) =>
+  DATE_RE.test(value) &&
+  !Number.isNaN(new Date(`${value}T00:00:00Z`).getTime()) &&
+  new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+const thawLeadDays = (value: unknown) => {
+  const days = Number(value);
+  return Number.isInteger(days) && days >= 0 && days <= 7 ? days : null;
+};
+const shiftDate = (date: string, days: number) => {
+  const result = new Date(`${date}T00:00:00Z`);
+  result.setUTCDate(result.getUTCDate() + days);
+  return result.toISOString().slice(0, 10);
+};
+const normalizeUnit = (unit: string | null) => {
+  const value = (unit || 'unit').toLowerCase().trim();
+  return ['count', 'each', 'item', 'items', 'piece', 'pieces', 'breast', 'breasts', 'whole', 'units'].includes(value)
+    ? 'unit'
+    : value;
+};
+
+interface FreezerStock extends PantryRow {
+  id: number;
+  frozen_on: string;
+  thaw_lead_days: number;
+}
+
+// Separate from pantry so one ingredient can have fresh and frozen quantities.
+router.get('/freezer', async (req: Request, res: Response) => {
+  try {
+    const result = await pool.query(
+      `SELECT f.*, i.name AS ingredient_name, i.category
+       FROM freezer_items f JOIN ingredients i ON i.id = f.ingredient_id
+       WHERE f.household_id = $1
+       ORDER BY i.name`,
+      [req.householdId]
+    );
+    res.json(result.rows);
+  } catch (error) {
+    console.error('Error fetching freezer inventory:', error);
+    res.status(500).json({ error: 'Failed to fetch freezer inventory' });
+  }
+});
+
+router.post('/freezer', async (req: Request, res: Response) => {
+  const ingredientId = Number(req.body.ingredient_id);
+  const quantity = Number(req.body.quantity);
+  const unit = typeof req.body.unit === 'string' ? req.body.unit.trim() : '';
+  const frozenOn = typeof req.body.frozen_on === 'string' ? req.body.frozen_on : '';
+  const leadDays = thawLeadDays(req.body.thaw_lead_days ?? 1);
+  if (!Number.isInteger(ingredientId) || ingredientId <= 0 ||
+      !Number.isFinite(quantity) || quantity <= 0 || !unit || unit.length > 50 ||
+      !isDate(frozenOn) || leadDays === null) {
+    return res.status(400).json({ error: 'ingredient_id, positive quantity, unit, frozen_on, and thaw_lead_days (0–7) are required' });
+  }
+  try {
+    if (!(await belongsToHousehold(pool, 'ingredients', ingredientId, req.householdId))) {
+      return res.status(404).json({ error: 'Ingredient not found' });
+    }
+    const result = await pool.query(
+      `INSERT INTO freezer_items (household_id, ingredient_id, quantity, unit, frozen_on, thaw_lead_days)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (household_id, ingredient_id) DO UPDATE SET
+         quantity = freezer_items.quantity + EXCLUDED.quantity,
+         frozen_on = LEAST(freezer_items.frozen_on, EXCLUDED.frozen_on),
+         thaw_lead_days = EXCLUDED.thaw_lead_days
+       WHERE LOWER(freezer_items.unit) = LOWER(EXCLUDED.unit)
+       RETURNING *`,
+      [req.householdId, ingredientId, quantity, unit, frozenOn, leadDays]
+    );
+    if (result.rows.length === 0) {
+      return res.status(409).json({ error: 'That freezer item uses a different unit. Edit its existing quantity instead.' });
+    }
+    res.status(201).json(result.rows[0]);
+  } catch (error) {
+    console.error('Error adding freezer item:', error);
+    res.status(500).json({ error: 'Failed to add freezer item' });
+  }
+});
+
+router.put('/freezer/:id', async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const quantity = Number(req.body.quantity);
+  const unit = typeof req.body.unit === 'string' ? req.body.unit.trim() : '';
+  const frozenOn = typeof req.body.frozen_on === 'string' ? req.body.frozen_on : '';
+  const leadDays = thawLeadDays(req.body.thaw_lead_days);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid ID' });
+  if (!Number.isFinite(quantity) || quantity <= 0 || !unit || unit.length > 50 ||
+      !isDate(frozenOn) || leadDays === null) {
+    return res.status(400).json({ error: 'positive quantity, unit, frozen_on, and thaw_lead_days (0–7) are required' });
+  }
+  try {
+    const result = await pool.query(
+      `UPDATE freezer_items
+       SET quantity = $1, unit = $2, frozen_on = $3, thaw_lead_days = $4
+       WHERE id = $5 AND household_id = $6
+       RETURNING *`,
+      [quantity, unit, frozenOn, leadDays, id, req.householdId]
+    );
+    if (result.rows.length === 0) return res.status(404).json({ error: 'Freezer item not found' });
+    res.json(result.rows[0]);
+  } catch (error) {
+    console.error('Error updating freezer item:', error);
+    res.status(500).json({ error: 'Failed to update freezer item' });
+  }
+});
+
+router.delete('/freezer/:id', async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid ID' });
+  try {
+    await pool.query('DELETE FROM freezer_items WHERE id = $1 AND household_id = $2', [id, req.householdId]);
+    res.json({ message: 'Freezer item removed' });
+  } catch (error) {
+    console.error('Error removing freezer item:', error);
+    res.status(500).json({ error: 'Failed to remove freezer item' });
+  }
+});
+
+router.get('/thaw-reminders', async (req: Request, res: Response) => {
+  const start = String(req.query.start_date || '');
+  const end = String(req.query.end_date || '');
+  if (!isDate(start) || !isDate(end) || end < start) {
+    return res.status(400).json({ error: 'Valid start_date and end_date are required' });
+  }
+  try {
+    const [meals, stock] = await Promise.all([
+      pool.query(
+        `SELECT sm.id AS meal_id, sm.recipe_id, to_char(sm.meal_date, 'YYYY-MM-DD') AS meal_date,
+                sm.meal_type, sm.servings AS meal_servings, r.servings AS recipe_servings,
+                r.name AS recipe_name, ri.ingredient_id, i.name AS ingredient_name,
+                ri.quantity AS recipe_quantity, ri.unit AS recipe_unit
+         FROM scheduled_meals sm
+         JOIN recipes r ON r.id = sm.recipe_id AND r.household_id = sm.household_id
+         JOIN recipe_ingredients ri ON ri.recipe_id = r.id
+         JOIN ingredients i ON i.id = ri.ingredient_id
+         WHERE sm.household_id = $1 AND sm.meal_date BETWEEN $2 AND $3
+         ORDER BY sm.meal_date, sm.id`,
+        [req.householdId, start, end]
+      ),
+      pool.query(
+        `SELECT f.id, f.ingredient_id, i.name, f.quantity, f.unit, false AS is_staple,
+                to_char(f.frozen_on, 'YYYY-MM-DD') AS frozen_on, f.thaw_lead_days
+         FROM freezer_items f JOIN ingredients i ON i.id = f.ingredient_id
+         WHERE f.household_id = $1 AND f.quantity > 0`,
+        [req.householdId]
+      ),
+    ]);
+    const findFreezerItem = pantryMatcher<FreezerStock>(stock.rows);
+    const reminders = new Map<string, {
+      meal_id: number;
+      recipe_id: number;
+      recipe_name: string;
+      meal_date: string;
+      meal_type: string | null;
+      thaw_date: string;
+      freezer_item_id: number;
+      ingredient_name: string;
+      quantity_to_thaw: number | null;
+      unit: string | null;
+      quantity_in_freezer: number;
+      freezer_unit: string;
+      enough_in_freezer: boolean | null;
+      thaw_lead_days: number;
+    }>();
+
+    for (const meal of meals.rows) {
+      const frozen = findFreezerItem(Number(meal.ingredient_id), meal.ingredient_name);
+      if (!frozen) continue;
+      const mealDate = String(meal.meal_date);
+      const freezerUnit = frozen.unit || 'unit';
+      const required = meal.recipe_quantity === null
+        ? null
+        : Number(meal.recipe_quantity) *
+          (Math.max(1, Number(meal.meal_servings) || 1) / Math.max(1, Number(meal.recipe_servings) || 1));
+      const sameUnit = normalizeUnit(meal.recipe_unit) === normalizeUnit(freezerUnit);
+      const key = `${meal.meal_id}:${frozen.id}:${normalizeUnit(meal.recipe_unit)}`;
+      const existing = reminders.get(key);
+      const requiredTotal = required === null || existing?.quantity_to_thaw === null
+        ? null
+        : (existing?.quantity_to_thaw ?? 0) + required;
+      reminders.set(key, {
+        meal_id: Number(meal.meal_id),
+        recipe_id: Number(meal.recipe_id),
+        recipe_name: meal.recipe_name,
+        meal_date: mealDate,
+        meal_type: meal.meal_type,
+        thaw_date: shiftDate(mealDate, -Number(frozen.thaw_lead_days)),
+        freezer_item_id: frozen.id,
+        ingredient_name: frozen.name,
+        quantity_to_thaw: requiredTotal,
+        unit: meal.recipe_unit,
+        quantity_in_freezer: Number(frozen.quantity),
+        freezer_unit: freezerUnit,
+        enough_in_freezer: requiredTotal === null || !sameUnit
+          ? null
+          : Number(frozen.quantity) >= requiredTotal,
+        thaw_lead_days: Number(frozen.thaw_lead_days),
+      });
+    }
+
+    res.json(Array.from(reminders.values()).sort((a, b) =>
+      a.thaw_date.localeCompare(b.thaw_date) || a.meal_date.localeCompare(b.meal_date)
+    ));
+  } catch (error) {
+    console.error('Error loading thaw reminders:', error);
+    res.status(500).json({ error: 'Failed to load thaw reminders' });
+  }
+});
 
 // Get all pantry items
 router.get('/', async (req: Request, res: Response) => {

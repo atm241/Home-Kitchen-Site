@@ -37,6 +37,9 @@ const toCard = (r: Recipe): PlanRecipeCard => ({
   total_time: (r.prep_time || 0) + (r.cook_time || 0) || null,
   is_favorite: !!r.is_favorite,
   pantry_share: 0,
+  estimated_cost: null,
+  priced_ingredients: 0,
+  unpriced_ingredients: 0,
 });
 
 const key = (m: { date: string; slot: MealSlot }) => `${m.date}|${m.slot}`;
@@ -298,7 +301,7 @@ const Planner: React.FC = () => {
               <span className={styles.moneySuffix}>for {periodLabel}</span>
             </span>
             <span className={styles.help}>
-              Spending comes from your receipt totals. With a budget, Simmer favors recipes that share ingredients so the list stays short.
+              Spending is tracked from receipts. With recent store prices, Simmer also favors lower-cost ingredient combinations.
             </span>
           </label>
 
@@ -446,6 +449,14 @@ const Planner: React.FC = () => {
             <span className={styles.statValue}>{summary.items_to_buy}</span>
             <span className={styles.statLabel}>items to buy · {summary.distinct_recipes} recipes</span>
           </div>
+          {summary.priced_ingredients > 0 && (
+            <div className={styles.stat}>
+              <span className={styles.statValue}>~${summary.estimated_grocery_cost.toFixed(2)}</span>
+              <span className={styles.statLabel}>
+                estimated grocery cost{summary.unpriced_ingredients > 0 ? ` · ${summary.unpriced_ingredients} ingredients unpriced` : ''}
+              </span>
+            </div>
+          )}
           {goals.budget_amount && (
             <div className={styles.stat}>
               <span className={styles.statValue}>${goals.budget_amount.toLocaleString()}</span>
@@ -461,6 +472,11 @@ const Planner: React.FC = () => {
             <li key={w}><Icon name="alert" size={15} /> {w}</li>
           ))}
         </ul>
+      )}
+      {summary && summary.priced_ingredients > 0 && (
+        <p className={styles.priceNote}>
+          Package-based estimate from recent store prices; the same item is counted once per shopping week, after pantry items.
+        </p>
       )}
 
       {weeks.map((week, wi) => (
@@ -521,6 +537,8 @@ const Planner: React.FC = () => {
                                 {[
                                   r.calories ? `${r.calories} cal` : 'no cal info',
                                   r.protein ? `${Math.round(r.protein)}g protein` : '',
+                                  r.estimated_cost !== null ? `~$${r.estimated_cost.toFixed(2)} per recipe` : '',
+                                  r.estimated_cost !== null && r.unpriced_ingredients > 0 ? `${r.unpriced_ingredients} unpriced` : '',
                                 ].filter(Boolean).join(' · ')}
                               </span>
                             </span>
@@ -595,6 +613,7 @@ const Planner: React.FC = () => {
                           r.calories ? `${r.calories} cal` : 'no cal info',
                           r.protein ? `${Math.round(r.protein)}g protein` : '',
                           r.pantry_share >= 0.5 ? `${Math.round(r.pantry_share * 100)}% in pantry` : '',
+                          r.estimated_cost !== null ? `~$${r.estimated_cost.toFixed(2)} per recipe` : '',
                           r.is_favorite ? '♥ favorite' : '',
                         ].filter(Boolean).join(' · ')}
                       </span>

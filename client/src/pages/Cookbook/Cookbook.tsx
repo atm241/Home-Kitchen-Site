@@ -35,6 +35,7 @@ const Cookbook: React.FC = () => {
   const [query, setQuery] = useState('');
   // ?filter=pantry (linked from the Pantry page) opens with that filter on.
   const [params] = useSearchParams();
+  const variantB = params.get('variant') === 'b';
   const [quick, setQuick] = useState<QuickFilter>(
     QUICK_FILTERS.some(f => f.id === params.get('filter')) ? (params.get('filter') as QuickFilter) : 'all'
   );
@@ -132,17 +133,24 @@ const Cookbook: React.FC = () => {
 
   return (
     <div className={styles.page}>
-      <section className={styles.hero}>
-        <p className={styles.greeting}>{greeting}{firstName ? `, ${firstName}` : ''}</p>
-        <h1 className={styles.title}>What are we cooking?</h1>
-        <ImportBar size="large" />
-        <div className={styles.heroLinks}>
-          <Link to="/recipes/new" className={styles.heroLink}>
-            <Icon name="camera" size={16} /> Snap a cookbook page or type one in
-          </Link>
-          <Link to="/settings/share" className={styles.heroLink}>
-            <Icon name="share" size={16} /> Save from your phone's share menu
-          </Link>
+      <section className={`${styles.hero} ${variantB ? styles.variantB : ''}`}>
+        <div className={styles.heroCopy}>
+          <p className={styles.greeting}>{greeting}{firstName ? `, ${firstName}` : ''}</p>
+          <h1 className={styles.title}>{variantB ? 'Dinner, figured out.' : 'What are we cooking?'}</h1>
+          {variantB && (
+            <p className={styles.heroDescription}>Find something to make, or save a new recipe in seconds.</p>
+          )}
+        </div>
+        <div className={styles.heroActions}>
+          <ImportBar size="large" />
+          <div className={styles.heroLinks}>
+            <Link to="/recipes/new" className={styles.heroLink}>
+              <Icon name="camera" size={16} /> Snap a cookbook page or type one in
+            </Link>
+            <Link to="/settings/share" className={styles.heroLink}>
+              <Icon name="share" size={16} /> Save from your phone's share menu
+            </Link>
+          </div>
         </div>
       </section>
 

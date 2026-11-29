@@ -68,25 +68,25 @@ describe('grocery list week selection', () => {
         week_end_date: nextWeekEnd,
       });
     });
+  });
 
-    it('opens the week passed from the meal plan', async () => {
-      const nextWeek = addDays(startOfWeek(new Date(), { weekStartsOn: 0 }), 7);
-      const nextWeekStart = format(nextWeek, 'yyyy-MM-dd');
-      const nextWeekEnd = format(addDays(nextWeek, 6), 'yyyy-MM-dd');
+  it('opens the week passed from the meal plan', async () => {
+    const nextWeek = addDays(startOfWeek(new Date(), { weekStartsOn: 0 }), 7);
+    const nextWeekStart = format(nextWeek, 'yyyy-MM-dd');
+    const nextWeekEnd = format(addDays(nextWeek, 6), 'yyyy-MM-dd');
 
-      render(
-        <MemoryRouter initialEntries={[{ pathname: '/grocery', state: { weekStartDate: nextWeekStart } }]}>
-          <GroceryList />
-        </MemoryRouter>
-      );
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/grocery', state: { weekStartDate: nextWeekStart } }]}>
+        <GroceryList />
+      </MemoryRouter>
+    );
 
-      await screen.findByText(/2 planned meals/);
-      await waitFor(() => {
-        expect(mocks.getList).toHaveBeenCalledWith(nextWeekStart);
-        expect(mocks.getCombined).toHaveBeenCalledWith({
-          start_date: nextWeekStart,
-          end_date: nextWeekEnd,
-        });
+    await screen.findByText(/2 planned meals/);
+    await waitFor(() => {
+      expect(mocks.getList).toHaveBeenCalledWith(nextWeekStart);
+      expect(mocks.getCombined).toHaveBeenCalledWith({
+        start_date: nextWeekStart,
+        end_date: nextWeekEnd,
       });
     });
   });

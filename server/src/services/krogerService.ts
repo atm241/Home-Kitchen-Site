@@ -119,6 +119,11 @@ function searchTerm(name: string): string {
     .join(' ');
 }
 
+/** Normalize the same way for cached lookups and live store searches. */
+export function krogerSearchTerm(name: string): string {
+  return searchTerm(shoppingTerm(name));
+}
+
 /** Crude plural strip used for substring matching: "berries" -> "berr" still matches "strawberry". */
 function stem(word: string): string {
   return word.replace(/(ies|es|s)$/, '');
@@ -210,7 +215,7 @@ function isTheProduct(desc: string, headWord: string): boolean {
 }
 
 async function lookupPrice(locationId: string, name: string): Promise<PriceMatch | null> {
-  const term = searchTerm(shoppingTerm(name));
+  const term = krogerSearchTerm(name);
   if (term.replace(/\s/g, '').length < 3) return null;
 
   const cached = await pool.query(

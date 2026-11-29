@@ -1,12 +1,10 @@
 import pool from '../config/database';
 import { pantryKey } from './pantryMatch';
+import { krogerSearchTerm } from './krogerService';
+import { shoppingTerm } from './shoppingTerm';
 
 // Auto meal planner: fills breakfast/lunch/dinner slots for a date range from
 // the household's own cookbook, aiming at daily calorie and nutrient goals.
-//
-// There is no price data per recipe (spending comes from receipt totals), so
-// "budget-friendly" here means a shorter shopping list: reuse ingredients
-// across meals and lean on what's already in the pantry.
 
 export type Slot = 'breakfast' | 'lunch' | 'dinner';
 export const SLOTS: Slot[] = ['breakfast', 'lunch', 'dinner'];
@@ -33,7 +31,7 @@ export interface PlanMeal {
   existing_id?: number;   // already on the calendar; never changed here
 }
 
-interface RecipeInfo {
+export interface RecipeInfo {
   id: number;
   name: string;
   category: string | null;
@@ -48,11 +46,20 @@ interface RecipeInfo {
   total_time: number | null;
   ingredients: string[];   // normalized names
   pantryShare: number;     // 0..1 of ingredients already on hand
+  estimatedCost: number | null;
+  unpricedIngredients: number;
+  pricedIngredients: number;
+}
+
+export interface IngredientPrice {
+  productId: string;
+  price: number;
 }
 
 export interface PlannerContext {
   recipes: Map<number, RecipeInfo>;
   onHand: Set<string>;
+  ingredientPrices: Map<string, IngredientPrice>;
   recentlyCooked: Set<number>;
   existing: PlanMeal[];
 }
@@ -97,7 +104,7 @@ export const planDates = (goals: PlannerGoals) =>
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 export async function loadContext(householdId: number, from: string, to: string): Promise<PlannerContext> {
-  const [recipesRes, ingRes, pantryRes, historyRes, mealsRes] = await Promise.all([
+  const [recipesRes, ingRes, pantryRes, historyRes, mealsRes, storeRes] = await Promise.all([
     pool.query(
       `SELECT id, name, category, servings, calories, protein, carbs, fat, fiber, image_url,
               is_favorite, COALESCE(prep_time, 0) + COALESCE(cook_time, 0) AS total_time
@@ -113,7 +120,10 @@ export async function loadContext(householdId: number, from: string, to: string)
     ),
     pool.query(
       `SELECT i.name FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id
-       WHERE p.household_id = $1 AND (p.is_staple OR COALESCE(p.quantity, 1) > 0)`,
+       WHERE p.household_id = $1 AND (p.is_staple OR COALESCE(p.quantity, 1) > 0)
+       UNION
+       SELECT i.name FROM freezer_items f JOIN ingredients i ON i.id = f.ingredient_id
+       WHERE f.household_id = $1 AND f.quantity > 0`,
       [householdId]
     ),
     pool.query(
@@ -127,9 +137,35 @@ export async function loadContext(householdId: number, from: string, to: string)
        WHERE household_id = $1 AND meal_date BETWEEN $2 AND $3 AND recipe_id IS NOT NULL`,
       [householdId, from, to]
     ),
+    pool.query('SELECT kroger_location_id FROM households WHERE id = $1', [householdId]),
   ]);
 
   const onHand = new Set<string>(pantryRes.rows.map((r) => norm(r.name)));
+  const storeLocationId = storeRes.rows[0]?.kroger_location_id as string | undefined;
+  const terms = Array.from(new Set(
+    ingRes.rows.map((row) => krogerSearchTerm(row.name)).filter(Boolean)
+  ));
+  const cachedPrices = storeLocationId && terms.length
+    ? await pool.query(
+      `SELECT term, product_id, COALESCE(promo_price, price) AS price
+       FROM kroger_price_cache
+       WHERE location_id = $1 AND term = ANY($2::text[])
+         AND fetched_at > CURRENT_TIMESTAMP - INTERVAL '3 days'
+         AND product_id IS NOT NULL AND COALESCE(promo_price, price) > 0`,
+      [storeLocationId, terms]
+    )
+    : { rows: [] as Array<{ term: string; product_id: string; price: string | number }> };
+  const pricesByTerm = new Map<string, IngredientPrice>(
+    cachedPrices.rows.map((row) => [row.term, { productId: row.product_id, price: Number(row.price) }])
+  );
+  const ingredientPrices = new Map<string, IngredientPrice>();
+  for (const row of ingRes.rows) {
+    const term = krogerSearchTerm(row.name);
+    const price = term ? pricesByTerm.get(term) : undefined;
+    const key = norm(row.name);
+    if (price && !ingredientPrices.has(key)) ingredientPrices.set(key, price);
+  }
+
   const ingredientsByRecipe = new Map<number, string[]>();
   for (const row of ingRes.rows) {
     const list = ingredientsByRecipe.get(row.recipe_id) ?? [];
@@ -141,6 +177,23 @@ export async function loadContext(householdId: number, from: string, to: string)
   const recipes = new Map<number, RecipeInfo>();
   for (const r of recipesRes.rows) {
     const ingredients = ingredientsByRecipe.get(r.id) ?? [];
+    const recipeProducts = new Set<string>();
+    let estimatedCost = 0;
+    let pricedIngredients = 0;
+    let unpricedIngredients = 0;
+    for (const ingredient of ingredients) {
+      if (!shoppingTerm(ingredient)) continue;
+      const price = ingredientPrices.get(ingredient);
+      if (!price) {
+        unpricedIngredients++;
+      } else {
+        pricedIngredients++;
+        if (!recipeProducts.has(price.productId)) {
+          recipeProducts.add(price.productId);
+          estimatedCost += price.price;
+        }
+      }
+    }
     recipes.set(r.id, {
       id: r.id,
       name: r.name,
@@ -156,6 +209,9 @@ export async function loadContext(householdId: number, from: string, to: string)
       total_time: Number(r.total_time) || null,
       ingredients,
       pantryShare: ingredients.length ? ingredients.filter((i) => onHand.has(i)).length / ingredients.length : 0,
+      estimatedCost: pricedIngredients > 0 ? Math.round(estimatedCost * 100) / 100 : null,
+      pricedIngredients,
+      unpricedIngredients,
     });
   }
 
@@ -170,6 +226,7 @@ export async function loadContext(householdId: number, from: string, to: string)
   return {
     recipes,
     onHand,
+    ingredientPrices,
     recentlyCooked: new Set(historyRes.rows.map((r) => r.recipe_id)),
     existing,
   };
@@ -253,6 +310,46 @@ export function itemsToBuy(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerC
   return total;
 }
 
+export function estimatePlanCost(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext) {
+  const blocks = new Map<number, Set<string>>();
+  for (const meal of meals) {
+    const recipe = ctx.recipes.get(meal.recipe_id);
+    if (!recipe) continue;
+    const block = Math.floor(daysBetween(goals.start_date, meal.date) / 7);
+    const items = blocks.get(block) ?? new Set<string>();
+    for (const ingredient of recipe.ingredients) {
+      if (ctx.onHand.has(ingredient) || !shoppingTerm(ingredient)) continue;
+      items.add(ingredient);
+    }
+    blocks.set(block, items);
+  }
+
+  let total = 0;
+  let pricedIngredients = 0;
+  let unpricedIngredients = 0;
+  for (const items of blocks.values()) {
+    const seenProducts = new Set<string>();
+    for (const ingredient of items) {
+      const price = ctx.ingredientPrices.get(ingredient);
+      if (!price) {
+        unpricedIngredients++;
+      } else {
+        pricedIngredients++;
+        if (!seenProducts.has(price.productId)) {
+          seenProducts.add(price.productId);
+          total += price.price;
+        }
+      }
+    }
+  }
+
+  return {
+    total: Math.round(total * 100) / 100,
+    priced_ingredients: pricedIngredients,
+    unpriced_ingredients: unpricedIngredients,
+  };
+}
+
 function daysBetween(a: string, b: string) {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 }
@@ -309,6 +406,10 @@ export function score(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContex
 
   // Shorter shopping list. Weighs more when the person set a budget.
   penalty += (goals.budget_amount ? 0.04 : 0.015) * itemsToBuy(meals, goals, ctx);
+  if (goals.budget_amount) {
+    const cost = estimatePlanCost(meals, goals, ctx);
+    if (cost.priced_ingredients > 0) penalty += 2 * cost.total / goals.budget_amount;
+  }
 
   return penalty;
 }
@@ -417,6 +518,10 @@ export function generatePlan(
     }
   }
 
+  if (goals.budget_amount && !Array.from(ctx.ingredientPrices.values()).length) {
+    warnings.push('No recent store prices are available for cost-aware planning. Simmer will favor ingredient reuse instead.');
+  }
+
   return { meals: sortMeals(meals), warnings };
 }
 
@@ -444,6 +549,7 @@ export function summarize(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerCo
   const days = dayTotals(meals, goals, ctx, usable);
   const plannedDates = new Set(meals.map((m) => m.date));
   const plannedDays = days.filter((d) => plannedDates.has(d.date));
+  const groceryCost = estimatePlanCost(meals, goals, ctx);
   const avg = (key: keyof Pick<DayTotals, 'calories' | 'protein' | 'fiber' | 'carbs' | 'fat'>) =>
     plannedDays.length ? Math.round(plannedDays.reduce((s, d) => s + d[key], 0) / plannedDays.length) : 0;
   return {
@@ -458,6 +564,9 @@ export function summarize(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerCo
     planned_days: plannedDays.length,
     items_to_buy: itemsToBuy(meals, goals, ctx),
     distinct_recipes: new Set(meals.map((m) => m.recipe_id)).size,
+    estimated_grocery_cost: groceryCost.total,
+    priced_ingredients: groceryCost.priced_ingredients,
+    unpriced_ingredients: groceryCost.unpriced_ingredients,
     used_goals: usable,
   };
 }
@@ -474,5 +583,8 @@ export function recipeCard(r: RecipeInfo) {
     total_time: r.total_time,
     is_favorite: r.is_favorite,
     pantry_share: Math.round(r.pantryShare * 100) / 100,
+    estimated_cost: r.estimatedCost,
+    priced_ingredients: r.pricedIngredients,
+    unpriced_ingredients: r.unpricedIngredients,
   };
 }

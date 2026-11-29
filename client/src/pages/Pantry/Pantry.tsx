@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { Link } from 'react-router-dom';
-import { errorMessage, errorStatus, pantryApi, ingredientsApi, groceryApi, recipesApi, recommendationsApi, receiptsApi, RecipeRecommendation, ParsedReceiptItem, UseItUpResult } from '../../services/api';
+import { errorMessage, errorStatus, pantryApi, ingredientsApi, groceryApi, recipesApi, recommendationsApi, receiptsApi, RecipeRecommendation, ParsedReceiptItem, UseItUpResult, FreezerItem } from '../../services/api';
 import { PantryItem, Ingredient } from '../../types';
-import { getWeekStartDate, parseDate } from '../../utils/dateUtils';
+import { formatDate, getWeekStartDate, parseDate } from '../../utils/dateUtils';
 import Icon from '../../components/Icon/Icon';
 import styles from './Pantry.module.css';
 
@@ -52,6 +52,9 @@ const Pantry: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingItem, setEditingItem] = useState<PantryItem | null>(null);
+  const [freezerItems, setFreezerItems] = useState<FreezerItem[]>([]);
+  const [showFreezerForm, setShowFreezerForm] = useState(false);
+  const [editingFreezerItem, setEditingFreezerItem] = useState<FreezerItem | null>(null);
   const [recommendations, setRecommendations] = useState<RecipeRecommendation[]>([]);
   const [loadingRecommendations, setLoadingRecommendations] = useState(false);
   const [showAllRecommendations, setShowAllRecommendations] = useState(false);
@@ -66,6 +69,14 @@ const Pantry: React.FC = () => {
     category: 'Other',
     is_staple: false,
     expiration_date: '',
+  });
+  const [newFreezerItem, setNewFreezerItem] = useState({
+    ingredient_name: '',
+    quantity: '1',
+    unit: 'count',
+    category: 'Proteins',
+    frozen_on: formatDate(new Date()),
+    thaw_lead_days: 1,
   });
   // Tracks whether the date in the form was suggested rather than typed, so we
   // can refine our own guess but never overwrite the user's
@@ -98,6 +109,7 @@ const Pantry: React.FC = () => {
 
   useEffect(() => {
     loadPantry();
+    loadFreezer();
     loadIngredients();
     loadRecommendations(false);
     loadUseItUp();
@@ -163,6 +175,15 @@ const Pantry: React.FC = () => {
     }
   };
 
+  const loadFreezer = async () => {
+    try {
+      const response = await pantryApi.getFreezer();
+      setFreezerItems(response.data);
+    } catch (error) {
+      console.error('Error loading freezer inventory:', error);
+    }
+  };
+
   const loadIngredients = async () => {
     try {
       const response = await ingredientsApi.getAll();
@@ -215,6 +236,74 @@ const Pantry: React.FC = () => {
     } catch (error) {
       console.error('Error adding pantry item:', error);
       showNotification('error', 'Failed to add item to pantry');
+    }
+  };
+
+  const handleAddFreezerItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      let ingredient = ingredients.find(
+        (ing) => ing.name.toLowerCase() === newFreezerItem.ingredient_name.trim().toLowerCase()
+      );
+      if (!ingredient) {
+        const response = await ingredientsApi.create({
+          name: newFreezerItem.ingredient_name.trim(),
+          category: newFreezerItem.category,
+        });
+        ingredient = response.data;
+        await loadIngredients();
+      }
+      await pantryApi.addToFreezer({
+        ingredient_id: ingredient.id,
+        quantity: Number(newFreezerItem.quantity),
+        unit: newFreezerItem.unit.trim(),
+        frozen_on: newFreezerItem.frozen_on,
+        thaw_lead_days: Number(newFreezerItem.thaw_lead_days),
+      });
+      setNewFreezerItem({
+        ingredient_name: '',
+        quantity: '1',
+        unit: 'count',
+        category: 'Proteins',
+        frozen_on: formatDate(new Date()),
+        thaw_lead_days: 1,
+      });
+      setShowFreezerForm(false);
+      await loadFreezer();
+      showNotification('success', 'Added to freezer inventory');
+    } catch (error) {
+      console.error('Error adding freezer item:', error);
+      showNotification('error', errorMessage(error, 'Failed to add item to freezer'));
+    }
+  };
+
+  const handleUpdateFreezerItem = async () => {
+    if (!editingFreezerItem) return;
+    try {
+      await pantryApi.updateFreezer(editingFreezerItem.id, {
+        quantity: Number(editingFreezerItem.quantity),
+        unit: editingFreezerItem.unit,
+        frozen_on: editingFreezerItem.frozen_on,
+        thaw_lead_days: Number(editingFreezerItem.thaw_lead_days),
+      });
+      setEditingFreezerItem(null);
+      await loadFreezer();
+      showNotification('success', 'Freezer inventory updated');
+    } catch (error) {
+      console.error('Error updating freezer item:', error);
+      showNotification('error', errorMessage(error, 'Failed to update freezer item'));
+    }
+  };
+
+  const handleRemoveFreezerItem = async (item: FreezerItem) => {
+    if (!window.confirm(`Remove ${item.ingredient_name} from freezer inventory?`)) return;
+    try {
+      await pantryApi.removeFromFreezer(item.id);
+      await loadFreezer();
+      showNotification('success', 'Removed from freezer inventory');
+    } catch (error) {
+      console.error('Error removing freezer item:', error);
+      showNotification('error', 'Failed to remove freezer item');
     }
   };
 
@@ -504,8 +593,23 @@ const Pantry: React.FC = () => {
             <Icon name="receipt" size={18} />
             <span className={styles.toolLabel}>Receipt</span>
           </button>
-          <button onClick={() => setShowAddForm(!showAddForm)} className={`btn ${showAddForm ? 'btn-secondary' : 'btn-primary'}`}>
+          <button
+            onClick={() => {
+              setShowAddForm(!showAddForm);
+              setShowFreezerForm(false);
+            }}
+            className={`btn ${showAddForm ? 'btn-secondary' : 'btn-primary'}`}
+          >
             {showAddForm ? <><Icon name="x" size={16} /> Cancel</> : <><Icon name="plus" size={16} strokeWidth={2.5} /> Add item</>}
+          </button>
+          <button
+            onClick={() => {
+              setShowFreezerForm(!showFreezerForm);
+              setShowAddForm(false);
+            }}
+            className="btn btn-secondary"
+          >
+            {showFreezerForm ? <><Icon name="x" size={16} /> Cancel</> : <><Icon name="plus" size={16} /> Freeze food</>}
           </button>
         </div>
       </header>
@@ -681,6 +785,107 @@ const Pantry: React.FC = () => {
         </div>
       )}
 
+      {showFreezerForm && (
+        <div className={styles.addFormCard}>
+          <h2>Record frozen food</h2>
+          <p className={styles.subtitle}>Frozen items count as on hand for grocery lists and meal planning.</p>
+          <form onSubmit={handleAddFreezerItem} className={styles.addForm}>
+            <div className={styles.formRow}>
+              <div className={styles.formGroup}>
+                <label htmlFor="freezer_ingredient_name">Ingredient</label>
+                <input
+                  type="text"
+                  id="freezer_ingredient_name"
+                  list="freezer_ingredients"
+                  value={newFreezerItem.ingredient_name}
+                  onChange={(e) => setNewFreezerItem({ ...newFreezerItem, ingredient_name: e.target.value })}
+                  placeholder="e.g., Chicken breasts"
+                  className={styles.input}
+                  required
+                />
+                <datalist id="freezer_ingredients">
+                  {ingredients.map((ingredient) => <option key={ingredient.id} value={ingredient.name} />)}
+                </datalist>
+              </div>
+              <div className={styles.formGroup}>
+                <label htmlFor="freezer_category">Category for new ingredients</label>
+                <select
+                  id="freezer_category"
+                  value={newFreezerItem.category}
+                  onChange={(e) => setNewFreezerItem({ ...newFreezerItem, category: e.target.value })}
+                  className={styles.select}
+                >
+                  <option value="Proteins">Proteins</option>
+                  <option value="Produce">Produce</option>
+                  <option value="Dairy">Dairy</option>
+                  <option value="Grains & Pasta">Grains & Pasta</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+            </div>
+            <div className={styles.formRow}>
+              <div className={styles.formGroup}>
+                <label htmlFor="freezer_quantity">Quantity</label>
+                <input
+                  type="number"
+                  id="freezer_quantity"
+                  min="0.01"
+                  step="0.1"
+                  value={newFreezerItem.quantity}
+                  onChange={(e) => setNewFreezerItem({ ...newFreezerItem, quantity: e.target.value })}
+                  className={styles.input}
+                  required
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label htmlFor="freezer_unit">Unit</label>
+                <input
+                  type="text"
+                  id="freezer_unit"
+                  value={newFreezerItem.unit}
+                  onChange={(e) => setNewFreezerItem({ ...newFreezerItem, unit: e.target.value })}
+                  placeholder="count, breasts, lb…"
+                  className={styles.input}
+                  required
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label htmlFor="freezer_frozen_on">Frozen on</label>
+                <input
+                  type="date"
+                  id="freezer_frozen_on"
+                  value={newFreezerItem.frozen_on}
+                  onChange={(e) => setNewFreezerItem({ ...newFreezerItem, frozen_on: e.target.value })}
+                  className={styles.input}
+                  required
+                />
+              </div>
+            </div>
+            <div className={styles.formRow}>
+              <div className={styles.formGroup}>
+                <label htmlFor="freezer_thaw_lead">Remind me to thaw</label>
+                <select
+                  id="freezer_thaw_lead"
+                  value={newFreezerItem.thaw_lead_days}
+                  onChange={(e) => setNewFreezerItem({ ...newFreezerItem, thaw_lead_days: Number(e.target.value) })}
+                  className={styles.select}
+                >
+                  <option value={0}>On the meal day</option>
+                  <option value={1}>1 day before</option>
+                  <option value={2}>2 days before</option>
+                  <option value={3}>3 days before</option>
+                  <option value={4}>4 days before</option>
+                  <option value={5}>5 days before</option>
+                  <option value={6}>6 days before</option>
+                  <option value={7}>7 days before</option>
+                </select>
+              </div>
+            </div>
+            <button type="submit" className="btn btn-primary">Add to freezer</button>
+          </form>
+        </div>
+      )}
+
       {editingItem && (
         <div className={styles.modal}>
           <div className={styles.modalContent}>
@@ -798,6 +1003,101 @@ const Pantry: React.FC = () => {
           </div>
         </div>
       )}
+
+      {editingFreezerItem && (
+        <div className={styles.modal}>
+          <div className={styles.modalContent}>
+            <h2>Edit frozen {editingFreezerItem.ingredient_name}</h2>
+            <div className={styles.editForm}>
+              <div className={styles.formRow}>
+                <div className={styles.formGroup}>
+                  <label htmlFor="edit_freezer_quantity">Quantity</label>
+                  <input
+                    type="number"
+                    id="edit_freezer_quantity"
+                    min="0.01"
+                    step="0.1"
+                    value={editingFreezerItem.quantity}
+                    onChange={(e) => setEditingFreezerItem({ ...editingFreezerItem, quantity: Number(e.target.value) })}
+                    className={styles.input}
+                    required
+                  />
+                </div>
+                <div className={styles.formGroup}>
+                  <label htmlFor="edit_freezer_unit">Unit</label>
+                  <input
+                    type="text"
+                    id="edit_freezer_unit"
+                    value={editingFreezerItem.unit}
+                    onChange={(e) => setEditingFreezerItem({ ...editingFreezerItem, unit: e.target.value })}
+                    className={styles.input}
+                    required
+                  />
+                </div>
+              </div>
+              <div className={styles.formGroup}>
+                <label htmlFor="edit_freezer_date">Frozen on</label>
+                <input
+                  type="date"
+                  id="edit_freezer_date"
+                  value={editingFreezerItem.frozen_on}
+                  onChange={(e) => setEditingFreezerItem({ ...editingFreezerItem, frozen_on: e.target.value })}
+                  className={styles.input}
+                  required
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label htmlFor="edit_freezer_lead">Remind me to thaw</label>
+                <select
+                  id="edit_freezer_lead"
+                  value={editingFreezerItem.thaw_lead_days}
+                  onChange={(e) => setEditingFreezerItem({ ...editingFreezerItem, thaw_lead_days: Number(e.target.value) })}
+                  className={styles.select}
+                >
+                  {[0, 1, 2, 3, 4, 5, 6, 7].map((days) => (
+                    <option key={days} value={days}>{days === 0 ? 'On the meal day' : `${days} day${days === 1 ? '' : 's'} before`}</option>
+                  ))}
+                </select>
+              </div>
+              <div className={styles.modalActions}>
+                <button onClick={handleUpdateFreezerItem} className="btn btn-primary">Save changes</button>
+                <button onClick={() => setEditingFreezerItem(null)} className="btn btn-secondary">Cancel</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <section className={styles.freezerSection} aria-labelledby="freezer-title">
+        <div className={styles.freezerHeader}>
+          <div>
+            <h2 id="freezer-title">Freezer inventory <span className={styles.categoryCount}>{freezerItems.length}</span></h2>
+            <p className={styles.subtitle}>Frozen stock is included when building grocery lists and planning meals.</p>
+          </div>
+        </div>
+        {freezerItems.length === 0 ? (
+          <p className={styles.freezerEmpty}>No frozen food recorded yet.</p>
+        ) : (
+          <ul className={styles.freezerList}>
+            {freezerItems.map((item) => (
+              <li key={item.id} className={styles.freezerItem}>
+                <div>
+                  <strong>{item.ingredient_name}</strong>
+                  <span>{item.quantity} {item.unit} · Frozen {formatExpiry(item.frozen_on)} · Thaw {item.thaw_lead_days === 0 ? 'meal day' : `${item.thaw_lead_days}d before`}</span>
+                </div>
+                <div className={styles.itemActions}>
+                  <button onClick={() => setEditingFreezerItem(item)} className={styles.iconAction} aria-label={`Edit frozen ${item.ingredient_name}`}>
+                    <Icon name="edit" size={16} />
+                  </button>
+                  <button onClick={() => handleRemoveFreezerItem(item)} className={`${styles.iconAction} ${styles.iconActionDanger}`} aria-label={`Remove frozen ${item.ingredient_name}`}>
+                    <Icon name="trash" size={16} />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {pantryItems.length === 0 ? (
         <div className={styles.empty}>

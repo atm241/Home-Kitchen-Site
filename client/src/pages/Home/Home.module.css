@@ -31,6 +31,23 @@
   gap: 8px;
 }
 
+.sortControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sortControl select {
+  min-height: 36px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--surface);
+}
+
 /* "Clear week" sits inline in the subtitle: findable, but quieter than the toolbar. */
 .clearLink {
   background: none;
@@ -130,6 +147,39 @@
 
 .savedLink {
   margin-left: auto;
+}
+
+.thawStrip,
+.thawError {
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--primary-soft);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.thawStripTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--primary-strong);
+}
+
+.thawStrip ul {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding-left: 26px;
+}
+
+.thawShortfall {
+  color: var(--danger-strong);
+  font-weight: 600;
+}
+
+.thawError {
+  background: var(--danger-soft);
+  color: var(--danger-strong);
 }
 
 .onboard {
@@ -276,6 +326,13 @@
   min-width: 0;
 }
 
+.costHint {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .emptyDay {
   justify-self: start;
   font-size: 14px;
@@ -341,6 +398,29 @@ a.mealTitle:hover {
 .mealMeta {
   font-size: 12px;
   color: var(--muted);
+  margin-top: 1px;
+}
+
+.mealCost {
+  display: block;
+  margin-top: 2px;
+  color: var(--olive-deep);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mealThaw {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 3px;
+  color: var(--primary-strong);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mealThaw svg {
+  flex: 0 0 auto;
   margin-top: 1px;
 }
 
