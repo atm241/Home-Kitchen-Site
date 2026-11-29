@@ -175,8 +175,16 @@ router.post('/generate', async (req: Request, res: Response) => {
     }
     const pinned = parseMeals(req.body.pinned, goals);
     const seed = Number.isInteger(req.body.seed) ? req.body.seed : undefined;
-    const { meals, warnings } = generatePlan(goals, ctx, { pinned, keepExisting: req.body.keep_existing !== false, seed });
-    res.json({ meals, recipes: cards(meals, ctx), summary: summarize(meals, goals, ctx), warnings });
+    const { meals, warnings, suggestStaples } = generatePlan(goals, ctx, { pinned, keepExisting: req.body.keep_existing !== false, seed });
+    // Offer the budget staples pack only to households that don't have it yet.
+    const hasPack = suggestStaples && (await pool.query(
+      "SELECT 1 FROM recipes WHERE household_id = $1 AND source_platform = 'simmer' LIMIT 1",
+      [req.householdId]
+    )).rows.length > 0;
+    res.json({
+      meals, recipes: cards(meals, ctx), summary: summarize(meals, goals, ctx), warnings,
+      suggest_staples: suggestStaples && !hasPack,
+    });
   } catch (error) {
     console.error('Error generating meal plan:', error);
     res.status(500).json({ error: 'Failed to build a meal plan' });
@@ -239,7 +247,12 @@ router.post('/commit', async (req: Request, res: Response) => {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)
        ON CONFLICT (household_id) DO UPDATE SET
          period_days = EXCLUDED.period_days, budget_amount = EXCLUDED.budget_amount,
-         budget_start_date = EXCLUDED.budget_start_date, daily_calories = EXCLUDED.daily_calories,
+         -- Saving a plan keeps a running budget window, as POST /budget does.
+         budget_start_date = CASE
+           WHEN EXCLUDED.budget_amount IS NULL THEN NULL
+           ELSE COALESCE(meal_plan_preferences.budget_start_date, EXCLUDED.budget_start_date)
+         END,
+         daily_calories = EXCLUDED.daily_calories,
          protein_goal = EXCLUDED.protein_goal, fiber_goal = EXCLUDED.fiber_goal,
          carbs_limit = EXCLUDED.carbs_limit, fat_limit = EXCLUDED.fat_limit,
          meal_slots = EXCLUDED.meal_slots, servings = EXCLUDED.servings, updated_at = CURRENT_TIMESTAMP`,
@@ -267,7 +280,7 @@ router.post('/commit', async (req: Request, res: Response) => {
     await client.query('COMMIT');
     res.status(201).json({ created: meals.length, grocery_added: groceryAdded, week_start_date: listWeek });
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error saving meal plan:', error);
     res.status(500).json({ error: 'Failed to save the plan' });
   } finally {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { addDays } from 'date-fns';
 import { calendarApi, mealsApi, budgetApi, pantryApi, plannerApi, groceryApi, storesApi, MonthlyBudget, UseItUpResult, BudgetHistoryMonth, PlannerStatus, RecipePriceEstimate, ThawReminder } from '../../services/api';
@@ -31,11 +31,17 @@ const money = (n: number) => `$${n.toFixed(0)}`;
 
 const thawQuantityLabel = (reminder: ThawReminder) => {
   if (reminder.quantity_to_thaw === null) return reminder.ingredient_name;
-  const unit = reminder.unit || reminder.freezer_unit;
+  const unit = reminder.unit || reminder.unit_on_hand || 'unit';
   if (['unit', 'count', 'each', 'piece', 'pieces', 'breast', 'breasts'].includes(unit.toLowerCase())) {
     return `${reminder.quantity_to_thaw} ${reminder.ingredient_name}`;
   }
   return `${reminder.quantity_to_thaw} ${unit} ${reminder.ingredient_name}`;
+};
+
+// Shown when this meal, together with earlier ones, needs more than is frozen.
+const shortfallLabel = (reminder: ThawReminder) => {
+  const onHand = [reminder.quantity_on_hand, reminder.unit_on_hand].filter((v) => v !== null && v !== '').join(' ');
+  return ` · freezer has ${onHand} for all planned meals`;
 };
 
 const Home: React.FC = () => {
@@ -61,6 +67,12 @@ const Home: React.FC = () => {
   const [budgetHistory, setBudgetHistory] = useState<BudgetHistoryMonth[]>([]);
   const [thawReminders, setThawReminders] = useState<ThawReminder[]>([]);
   const [thawReminderError, setThawReminderError] = useState(false);
+  const [thawingIds, setThawingIds] = useState<Set<number>>(new Set());
+  // Bumped when meals change on this page, so thaw reminders and prices refetch.
+  const [refreshKey, setRefreshKey] = useState(0);
+  // Only the newest week request may update the page, so paging quickly
+  // can't let an older week's response land last.
+  const weekRequest = useRef(0);
 
   const today = new Date();
   const anchor = addDays(today, weekOffset * 7);
@@ -72,15 +84,17 @@ const Home: React.FC = () => {
   const reminderEndDate = formatDate(addDays(today, 90));
 
   const loadWeek = useCallback(async () => {
+    const request = ++weekRequest.current;
     try {
       setLoadError(null);
       const calResponse = await calendarApi.getCombined({ start_date: weekStartDate, end_date: weekEndDate });
-      setWeekItems(calResponse.data);
+      if (request === weekRequest.current) setWeekItems(calResponse.data);
     } catch (error) {
+      if (request !== weekRequest.current) return;
       console.error('Error loading week data:', error);
       setLoadError("Couldn't load this week. Check your connection and try again.");
     } finally {
-      setLoading(false);
+      if (request === weekRequest.current) setLoading(false);
     }
   }, [weekStartDate, weekEndDate]);
 
@@ -109,7 +123,7 @@ const Home: React.FC = () => {
         if (active) setLoadingRecipePrices(false);
       });
     return () => { active = false; };
-  }, [weekStartDate]);
+  }, [weekStartDate, refreshKey]);
 
   useEffect(() => {
     let active = true;
@@ -127,7 +141,7 @@ const Home: React.FC = () => {
         }
       });
     return () => { active = false; };
-  }, [reminderStartDate, reminderEndDate]);
+  }, [reminderStartDate, reminderEndDate, refreshKey]);
 
   // Side cards only depend on today, so load them once.
   useEffect(() => {
@@ -182,6 +196,7 @@ const Home: React.FC = () => {
     setWeekItems((items) => items.filter((i) => !(i.type === 'meal' && i.id === item.id)));
     try {
       await mealsApi.delete(item.id);
+      setRefreshKey((k) => k + 1);
     } catch (error) {
       console.error('Error deleting meal:', error);
       loadWeek();
@@ -198,12 +213,32 @@ const Home: React.FC = () => {
     setClearing(true);
     try {
       await mealsApi.clearRange(weekStartDate, weekEndDate);
+      setRefreshKey((k) => k + 1);
       await loadWeek();
     } catch (error) {
       console.error('Error clearing week:', error);
       setLoadError("Couldn't clear this week. Check your connection and try again.");
     } finally {
       setClearing(false);
+    }
+  };
+
+  // Moving it to the fridge clears the frozen flag, which ends every reminder for it.
+  const handleMarkThawed = async (reminder: ThawReminder) => {
+    setThawingIds((ids) => new Set(ids).add(reminder.pantry_id));
+    try {
+      await pantryApi.thaw(reminder.pantry_id);
+      setThawReminders((all) => all.filter((r) => r.pantry_id !== reminder.pantry_id));
+      setThawReminderError(false);
+    } catch (error) {
+      console.error('Error marking item thawed:', error);
+      setThawReminderError(true);
+    } finally {
+      setThawingIds((ids) => {
+        const next = new Set(ids);
+        next.delete(reminder.pantry_id);
+        return next;
+      });
     }
   };
 
@@ -300,7 +335,7 @@ const Home: React.FC = () => {
 
       {thawReminderError && (
         <div className={styles.thawError} role="status">
-          Couldn't load freezer reminders. Check your connection or open the pantry to review freezer items.
+          Couldn't update freezer reminders. Check your connection or open the pantry to review frozen items.
           {' '}<Link to="/pantry">Open pantry</Link>
         </div>
       )}
@@ -312,19 +347,26 @@ const Home: React.FC = () => {
           </div>
           <ul>
             {dueThawReminders.slice(0, 5).map((reminder) => (
-              <li key={`${reminder.meal_id}-${reminder.freezer_item_id}`}>
+              <li key={`${reminder.meal_id}-${reminder.pantry_id}-${reminder.unit ?? ''}`}>
                 <span>
                   {thawQuantityLabel(reminder)}
                   {' '}for <Link to={`/recipes/${reminder.recipe_id}`}>{reminder.recipe_name}</Link>
                   {' '}({formatDate(parseDate(reminder.meal_date), 'EEE, MMM d')})
                   {reminder.enough_in_freezer === false && (
-                    <span className={styles.thawShortfall}> · only {reminder.quantity_in_freezer} {reminder.freezer_unit} recorded</span>
+                    <span className={styles.thawShortfall}>{shortfallLabel(reminder)}</span>
                   )}
                 </span>
+                <button
+                  className={styles.thawButton}
+                  onClick={() => handleMarkThawed(reminder)}
+                  disabled={thawingIds.has(reminder.pantry_id)}
+                >
+                  {thawingIds.has(reminder.pantry_id) ? 'Saving…' : 'Mark thawed'}
+                </button>
               </li>
             ))}
           </ul>
-          {dueThawReminders.length > 5 && <Link to="/pantry">See all freezer items</Link>}
+          {dueThawReminders.length > 5 && <Link to="/pantry">See all frozen items</Link>}
         </section>
       )}
 
@@ -412,13 +454,13 @@ const Home: React.FC = () => {
                             </span>
                           )}
                           {item.type === 'meal' && thawByMealId.get(item.id)?.map((reminder) => (
-                            <span key={reminder.freezer_item_id} className={styles.mealThaw}>
+                            <span key={`${reminder.pantry_id}-${reminder.unit ?? ''}`} className={styles.mealThaw}>
                               <Icon name="clock" size={13} />
                               {reminder.thaw_date <= reminderStartDate
                                 ? 'Thaw now'
                                 : `Thaw ${formatDate(parseDate(reminder.thaw_date), 'EEE, MMM d')}`}
                               {` · ${thawQuantityLabel(reminder)}`}
-                              {reminder.enough_in_freezer === false && ` · only ${reminder.quantity_in_freezer} ${reminder.freezer_unit} recorded`}
+                              {reminder.enough_in_freezer === false && shortfallLabel(reminder)}
                             </span>
                           ))}
                         </div>

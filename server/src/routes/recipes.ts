@@ -5,13 +5,14 @@ import crypto from 'crypto';
 import pool, { releaseClient } from '../config/database';
 import { belongsToHousehold } from '../utils/ownership';
 import { UPLOADS_DIR, ensureUploadsDir } from '../config/uploads';
-import { importFromLink, ImportError } from '../services/linkImport';
+import { importFromLink, ImportError, insertRecipe } from '../services/linkImport';
 import { getPantryCoverage } from '../services/savedRecipeRecommender';
 import { categorizeIngredient } from '../services/ingredientCategorizer';
 import { getRecipeDetails } from '../services/spoonacularService';
 import { parseRecipePhoto, AllowedImageType } from '../services/recipePhotoParser';
 import { reserveAiCall } from '../services/aiQuota';
 import { cleanText } from '../utils/cleanText';
+import { BUDGET_STAPLES, STAPLES_DESCRIPTION } from '../data/budgetStaples';
 
 const router = express.Router();
 
@@ -36,7 +37,9 @@ router.post('/upload-image', async (req: Request, res: Response) => {
     if (!image || typeof image !== 'string') {
       return res.status(400).json({ error: 'Image data is required' });
     }
-    const ext = ALLOWED_IMAGE_TYPES[mediaType];
+    const ext = typeof mediaType === 'string' && Object.prototype.hasOwnProperty.call(ALLOWED_IMAGE_TYPES, mediaType)
+      ? ALLOWED_IMAGE_TYPES[mediaType]
+      : null;
     if (!ext) {
       return res.status(400).json({ error: 'Unsupported image type' });
     }
@@ -66,7 +69,7 @@ router.post('/parse-photo', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Image data is required' });
     }
     const safeMediaType = (
-      mediaType in ALLOWED_IMAGE_TYPES ? mediaType : 'image/jpeg'
+      typeof mediaType === 'string' && Object.prototype.hasOwnProperty.call(ALLOWED_IMAGE_TYPES, mediaType) ? mediaType : 'image/jpeg'
     ) as AllowedImageType;
 
     await reserveAiCall(req.householdId!, 'photo');
@@ -234,7 +237,7 @@ router.post('/', async (req: Request, res: Response) => {
     );
     res.status(201).json(complete.rows[0]);
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error creating recipe:', error);
     res.status(500).json({ error: 'Failed to create recipe' });
   } finally {
@@ -367,7 +370,7 @@ router.put('/:id', async (req: Request, res: Response) => {
     );
     res.json(result.rows[0]);
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error updating recipe:', error);
     res.status(500).json({ error: 'Failed to update recipe' });
   } finally {
@@ -405,11 +408,59 @@ router.delete('/:id', async (req: Request, res: Response) => {
   }
 });
 
+// Add the built-in budget staples (see data/budgetStaples.ts) to this
+// household's cookbook. Safe to call again: recipes it already has, matched
+// by name, are skipped. They are ordinary recipes afterwards, free to edit or
+// delete.
+router.post('/staples-pack', async (req: Request, res: Response) => {
+  try {
+    const householdId = req.householdId!;
+    const existing = await pool.query(
+      "SELECT LOWER(name) AS name FROM recipes WHERE household_id = $1 AND source_platform = 'simmer'",
+      [householdId]
+    );
+    const have = new Set(existing.rows.map((r) => r.name));
+    const ids: number[] = [];
+    for (const staple of BUDGET_STAPLES) {
+      if (have.has(staple.name.toLowerCase())) continue;
+      ids.push(await insertRecipe(householdId, {
+        name: staple.name,
+        description: STAPLES_DESCRIPTION,
+        category: staple.category,
+        trustedCategory: true,
+        servings: staple.servings,
+        prep_time: staple.prep_time,
+        cook_time: staple.cook_time,
+        instructions: staple.steps.join('\n'),
+        calories: staple.calories,
+        protein: staple.protein,
+        carbs: staple.carbs,
+        fat: staple.fat,
+        fiber: staple.fiber,
+        source_platform: 'simmer',
+        source_author: 'Simmer',
+        ingredients: staple.ingredients,
+      }));
+    }
+    res.status(ids.length ? 201 : 200).json({
+      added: ids.length,
+      skipped: BUDGET_STAPLES.length - ids.length,
+      recipe_ids: ids,
+    });
+  } catch (error) {
+    console.error('Error adding budget staples:', error);
+    res.status(500).json({ error: 'Failed to add the budget staples' });
+  }
+});
+
 // Import recipe from Spoonacular by ID
 router.post('/import-spoonacular/:id', async (req: Request, res: Response) => {
+  const spoonacularId = Number(req.params.id);
+  if (!Number.isInteger(spoonacularId) || spoonacularId <= 0) {
+    return res.status(400).json({ error: 'Invalid Spoonacular recipe ID' });
+  }
   const client = await pool.connect();
   try {
-    const spoonacularId = parseInt(req.params.id);
     const householdId = req.householdId;
     console.log(`📥 Importing recipe from Spoonacular ID: ${spoonacularId}`);
 
@@ -453,7 +504,8 @@ router.post('/import-spoonacular/:id', async (req: Request, res: Response) => {
       } else {
         const cat = await categorizeIngredient(ingredient.name);
         const newIngredient = await client.query(
-          'INSERT INTO ingredients (household_id, name, category) VALUES ($1,$2,$3) RETURNING id',
+          `INSERT INTO ingredients (household_id, name, category) VALUES ($1,$2,$3)
+           ON CONFLICT (household_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
           [householdId, ingredient.name, cat]
         );
         ingredientId = newIngredient.rows[0].id;
@@ -461,6 +513,8 @@ router.post('/import-spoonacular/:id', async (req: Request, res: Response) => {
       await client.query(`
         INSERT INTO recipe_ingredients (recipe_id, ingredient_id, quantity, unit, notes)
         VALUES ($1,$2,$3,$4,$5)
+        ON CONFLICT (recipe_id, ingredient_id) DO UPDATE
+          SET quantity = COALESCE(recipe_ingredients.quantity,0) + COALESCE(EXCLUDED.quantity,0)
       `, [recipe.id, ingredientId, ingredient.amount || null, ingredient.unit || null, null]);
     }
 
@@ -468,7 +522,7 @@ router.post('/import-spoonacular/:id', async (req: Request, res: Response) => {
     console.log(`✅ Successfully imported recipe: ${recipe.name}`);
     res.status(201).json(recipe);
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('❌ Error importing recipe from Spoonacular:', error);
     res.status(500).json({ error: 'Failed to import recipe from Spoonacular' });
   } finally {

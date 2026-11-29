@@ -21,16 +21,21 @@ export interface RecipeInsert {
   fat?: number;
   fiber?: number;
   image_url?: string;
-  source_url: string;
+  source_url?: string;
   source_platform: Platform;
   source_author?: string;
-  ingredients?: Array<{ name: string; quantity?: number; unit?: string; notes?: string }>;
+  /** category is already one of the app's fixed categories: skip the (possibly AI) categorizer. */
+  trustedCategory?: boolean;
+  /** An ingredient's category, when given, skips categorizeIngredient. */
+  ingredients?: Array<{ name: string; quantity?: number; unit?: string; notes?: string; category?: string }>;
 }
 
 /** Insert a recipe and its ingredients in one transaction. Returns the new id. */
 export async function insertRecipe(householdId: number, data: RecipeInsert): Promise<number> {
   // Map the source's own category label into one of the app's fixed categories.
-  const category = await categorizeRecipe(data.name, data.description, data.category);
+  const category = data.trustedCategory && data.category
+    ? data.category
+    : await categorizeRecipe(data.name, data.description, data.category);
 
   const client = await pool.connect();
   try {
@@ -41,7 +46,7 @@ export async function insertRecipe(householdId: number, data: RecipeInsert): Pro
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
       RETURNING id
     `, [
-      householdId, data.name, data.description ?? null, data.source_url, category,
+      householdId, data.name, data.description ?? null, data.source_url ?? null, category,
       data.servings || 4, data.prep_time ?? null, data.cook_time ?? null,
       data.instructions ?? null, data.calories ?? null, data.protein ?? null,
       data.carbs ?? null, data.fat ?? null, data.fiber ?? null,
@@ -50,7 +55,7 @@ export async function insertRecipe(householdId: number, data: RecipeInsert): Pro
     const recipeId = recipeResult.rows[0].id;
 
     for (const ing of data.ingredients || []) {
-      const cat = await categorizeIngredient(ing.name);
+      const cat = ing.category || await categorizeIngredient(ing.name);
       const ingResult = await client.query(`
         INSERT INTO ingredients (household_id, name, category) VALUES ($1,$2,$3)
         ON CONFLICT (household_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id
@@ -66,7 +71,7 @@ export async function insertRecipe(householdId: number, data: RecipeInsert): Pro
     await client.query('COMMIT');
     return recipeId;
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     throw error;
   } finally {
     await releaseClient(client);

@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import pool, { releaseClient } from '../config/database';
+import { intInRange, isDate } from '../utils/validate';
 import { belongsToHousehold } from '../utils/ownership';
 import { categorizeIngredient } from '../services/ingredientCategorizer';
 import { findRecipesByIngredients } from '../services/spoonacularService';
@@ -25,8 +26,8 @@ router.get('/', async (req: Request, res: Response) => {
   try {
     const { week_start_date } = req.query;
 
-    if (!week_start_date) {
-      return res.status(400).json({ error: 'week_start_date is required' });
+    if (!isDate(week_start_date)) {
+      return res.status(400).json({ error: 'week_start_date (YYYY-MM-DD) is required' });
     }
 
     const result = await pool.query(`
@@ -54,7 +55,7 @@ router.post('/generate', async (req: Request, res: Response) => {
 
     const { week_start_date, week_end_date } = req.body;
 
-    if (!week_start_date || !week_end_date) {
+    if (!isDate(week_start_date) || !isDate(week_end_date)) {
       return res.status(400).json({ error: 'week_start_date and week_end_date are required' });
     }
 
@@ -81,7 +82,7 @@ router.post('/generate', async (req: Request, res: Response) => {
 
     res.json(generatedList.rows.map(withDisplayName));
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error generating grocery list:', error);
     res.status(500).json({ error: 'Failed to generate grocery list' });
   } finally {
@@ -98,7 +99,7 @@ router.post('/', async (req: Request, res: Response) => {
 
     const { ingredient_name, quantity, unit, week_start_date } = req.body;
 
-    if (!ingredient_name || !week_start_date) {
+    if (!ingredient_name || !isDate(week_start_date)) {
       return res.status(400).json({ error: 'ingredient_name and week_start_date are required' });
     }
 
@@ -151,7 +152,7 @@ router.post('/', async (req: Request, res: Response) => {
 
     res.status(201).json(withDisplayName(result.rows[0]));
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error adding grocery item:', error);
     res.status(500).json({ error: 'Failed to add grocery item' });
   } finally {
@@ -172,8 +173,10 @@ router.post('/from-recipe', async (req: Request, res: Response) => {
       ? new Set(ingredient_names.filter((n: unknown) => typeof n === 'string').map((n: string) => n.toLowerCase()))
       : null;
 
-    if (!recipe_id || !week_start_date) {
-      return res.status(400).json({ error: 'recipe_id and week_start_date are required' });
+    const servingsWanted = servings === undefined || servings === null ? null : intInRange(servings, 1, 100);
+    if (intInRange(recipe_id, 1, 2147483647) === null || !isDate(week_start_date) ||
+        (servings !== undefined && servings !== null && servingsWanted === null)) {
+      return res.status(400).json({ error: 'recipe_id, week_start_date and optional servings (1–100) are required' });
     }
 
     // Get recipe details
@@ -187,7 +190,7 @@ router.post('/from-recipe', async (req: Request, res: Response) => {
     }
 
     const recipe = recipeResult.rows[0];
-    const scaleFactor = servings ? servings / recipe.servings : 1;
+    const scaleFactor = servingsWanted ? servingsWanted / Math.max(1, Number(recipe.servings) || 1) : 1;
 
     // Get recipe ingredients
     const ingredientsResult = await client.query(`
@@ -259,7 +262,7 @@ router.post('/from-recipe', async (req: Request, res: Response) => {
       res.status(201).json([]);
     }
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error adding recipe to grocery list:', error);
     res.status(500).json({ error: 'Failed to add recipe to grocery list' });
   } finally {
@@ -323,8 +326,8 @@ router.delete('/clear', async (req: Request, res: Response) => {
   try {
     const { week_start_date } = req.query;
 
-    if (!week_start_date) {
-      return res.status(400).json({ error: 'week_start_date is required' });
+    if (!isDate(week_start_date)) {
+      return res.status(400).json({ error: 'week_start_date (YYYY-MM-DD) is required' });
     }
 
     await pool.query('DELETE FROM grocery_list WHERE week_start_date = $1 AND household_id = $2', [week_start_date, req.householdId]);
@@ -357,8 +360,8 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
 
     const { week_start_date } = req.body;
 
-    if (!week_start_date) {
-      return res.status(400).json({ error: 'week_start_date is required' });
+    if (!isDate(week_start_date)) {
+      return res.status(400).json({ error: 'week_start_date (YYYY-MM-DD) is required' });
     }
 
     // Get all purchased items from grocery list
@@ -483,7 +486,7 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
       count: addedCount
     });
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error adding purchased items to pantry:', error);
     res.status(500).json({ error: 'Failed to add items to pantry' });
   } finally {

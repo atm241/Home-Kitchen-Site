@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import pool from '../config/database';
+import { isDate, isOptionalDate } from '../utils/validate';
 import { belongsToHousehold } from '../utils/ownership';
 
 const router = express.Router();
@@ -17,6 +18,10 @@ router.get('/', async (req: Request, res: Response) => {
     `;
 
     const params: any[] = [req.householdId];
+
+    if (!isOptionalDate(start_date) || !isOptionalDate(end_date)) {
+      return res.status(400).json({ error: 'start_date and end_date must be YYYY-MM-DD' });
+    }
 
     if (start_date) {
       params.push(start_date);
@@ -157,14 +162,13 @@ router.put('/:id', async (req: Request, res: Response) => {
 // on the Plan page. Both dates are required and the range is capped, so a
 // missing or mistyped parameter can never wipe the whole plan. Calendar
 // events that aren't meals are left alone.
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_CLEAR_DAYS = 62;
 
 router.delete('/', async (req: Request, res: Response) => {
   try {
     const start = String(req.query.start_date || '');
     const end = String(req.query.end_date || '');
-    if (!DATE_RE.test(start) || !DATE_RE.test(end)) {
+    if (!isDate(start) || !isDate(end)) {
       return res.status(400).json({ error: 'start_date and end_date (YYYY-MM-DD) are required' });
     }
     const days = (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000 + 1;

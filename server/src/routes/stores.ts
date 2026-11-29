@@ -1,6 +1,7 @@
 // The household's grocery store and shelf-price estimates for the list.
 import express, { Request, Response } from 'express';
 import pool from '../config/database';
+import { isDate } from '../utils/validate';
 import { KrogerError, findStores, krogerConfigured, priceItems } from '../services/krogerService';
 import { shoppingTerm } from '../services/shoppingTerm';
 
@@ -75,7 +76,7 @@ router.delete('/mine', async (req: Request, res: Response) => {
 // with recipe amounts.
 router.get('/estimate', async (req: Request, res: Response) => {
   const week = String(req.query.week_start_date || '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(week)) return res.status(400).json({ error: 'week_start_date is required' });
+  if (!isDate(week)) return res.status(400).json({ error: 'week_start_date (YYYY-MM-DD) is required' });
   try {
     const store = await householdStore(req.householdId!);
     if (!krogerConfigured() || !store) return res.json({ store, total: 0, items: [] });
@@ -116,7 +117,7 @@ router.get('/estimate', async (req: Request, res: Response) => {
 // ingredient, matching the grocery-list estimate's package-based approach.
 router.get('/recipe-estimates', async (req: Request, res: Response) => {
   const week = String(req.query.week_start_date || '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(week)) return res.status(400).json({ error: 'week_start_date is required' });
+  if (!isDate(week)) return res.status(400).json({ error: 'week_start_date (YYYY-MM-DD) is required' });
   try {
     const store = await householdStore(req.householdId!);
     if (!krogerConfigured() || !store) {

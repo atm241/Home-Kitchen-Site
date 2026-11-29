@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { pantryKey, pantryMatcher, PantryRow } from './pantryMatch';
+import { pantryMatcher } from './pantryMatch';
 
 interface PlannedMeal {
   recipe_id: number;
@@ -24,7 +24,7 @@ const UNIT_ALIASES: Record<string, string> = {
   breast: 'unit', breasts: 'unit', item: 'unit', items: 'unit', '': 'unit',
 };
 
-const normalizeUnit = (unit: string | null | undefined) => {
+export const normalizeUnit = (unit: string | null | undefined) => {
   const key = String(unit || '').toLowerCase().trim().replace(/\.$/, '');
   return UNIT_ALIASES[key] ?? key;
 };
@@ -77,26 +77,12 @@ export async function syncPlanGroceryList(
 
   const pantry = await client.query(
     `SELECT p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple
-     FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id
-     WHERE p.household_id = $1
-     UNION ALL
-     SELECT f.ingredient_id, i.name, f.quantity, f.unit, false AS is_staple
-     FROM freezer_items f JOIN ingredients i ON i.id = f.ingredient_id
-     WHERE f.household_id = $1`,
+     FROM pantry p
+     JOIN ingredients i ON i.id = p.ingredient_id
+     WHERE p.household_id = $1`,
     [householdId]
   );
-  const combinedStock = new Map<string, PantryRow>();
-  for (const row of pantry.rows) {
-    const key = `${pantryKey(row.name)}|${normalizeUnit(row.unit)}`;
-    const existing = combinedStock.get(key);
-    if (existing) {
-      existing.quantity = (Number(existing.quantity) || 0) + (Number(row.quantity) || 0);
-      existing.is_staple = existing.is_staple || row.is_staple;
-    } else {
-      combinedStock.set(key, { ...row, quantity: Number(row.quantity) || 0 });
-    }
-  }
-  const findInPantry = pantryMatcher(Array.from(combinedStock.values()));
+  const findInPantry = pantryMatcher(pantry.rows);
   const pantryLeft = new Map<number, number>();
 
   const list = await client.query(

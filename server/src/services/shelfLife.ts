@@ -1,6 +1,6 @@
 import pool from '../config/database';
 
-interface ShelfLifeRow {
+export interface ShelfLifeRow {
   keyword: string | null;
   category: string;
   days: number;
@@ -8,7 +8,8 @@ interface ShelfLifeRow {
 
 let cache: ShelfLifeRow[] | null = null;
 
-async function loadTable(): Promise<ShelfLifeRow[]> {
+/** The shelf-life reference table, longest keywords first. Cached after the first load. */
+export async function loadShelfLifeTable(): Promise<ShelfLifeRow[]> {
   if (cache) return cache;
   const result = await pool.query<ShelfLifeRow>(
     'SELECT keyword, category, days FROM shelf_life'
@@ -46,7 +47,15 @@ export async function getShelfLifeDays(
   ingredientName: string,
   category?: string | null
 ): Promise<number | null> {
-  const table = await loadTable();
+  return shelfLifeDaysFrom(await loadShelfLifeTable(), ingredientName, category);
+}
+
+/** The same lookup against an already-loaded table, for callers checking many foods at once. */
+export function shelfLifeDaysFrom(
+  table: ShelfLifeRow[],
+  ingredientName: string,
+  category?: string | null
+): number | null {
   const name = ingredientName.toLowerCase();
 
   if (category) {

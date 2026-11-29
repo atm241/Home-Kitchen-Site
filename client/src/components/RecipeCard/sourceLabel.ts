@@ -4,6 +4,7 @@ export const PLATFORM_LABEL: Record<string, string> = {
   youtube: 'YouTube',
   instagram: 'Instagram',
   web: 'Web',
+  simmer: 'Simmer staples',
 };
 
 export const isVideoPlatform = (p?: string) => p === 'tiktok' || p === 'youtube' || p === 'instagram';

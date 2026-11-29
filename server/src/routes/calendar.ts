@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import pool from '../config/database';
+import { isDate, isOptionalDate } from '../utils/validate';
 
 const router = express.Router();
 
@@ -7,6 +8,9 @@ const router = express.Router();
 router.get('/', async (req: Request, res: Response) => {
   try {
     const { start_date, end_date } = req.query;
+    if (!isOptionalDate(start_date) || !isOptionalDate(end_date)) {
+      return res.status(400).json({ error: 'start_date and end_date must be YYYY-MM-DD' });
+    }
 
     let query = 'SELECT * FROM calendar_events WHERE household_id = $1';
     const params: any[] = [req.householdId];
@@ -35,6 +39,9 @@ router.get('/', async (req: Request, res: Response) => {
 router.get('/combined', async (req: Request, res: Response) => {
   try {
     const { start_date, end_date } = req.query;
+    if (!isOptionalDate(start_date) || !isOptionalDate(end_date)) {
+      return res.status(400).json({ error: 'start_date and end_date must be YYYY-MM-DD' });
+    }
 
     const params: any[] = [req.householdId];
     const conditions: string[] = [];
@@ -100,7 +107,10 @@ router.get('/combined', async (req: Request, res: Response) => {
 // Create calendar event
 router.post('/', async (req: Request, res: Response) => {
   try {
-    const { title, event_date, event_type, meal_type, notes } = req.body;
+    const { title, event_date, event_type, meal_type, notes } = req.body ?? {};
+    if (typeof title !== 'string' || !title.trim() || !isDate(event_date)) {
+      return res.status(400).json({ error: 'title and event_date (YYYY-MM-DD) are required' });
+    }
 
     const result = await pool.query(`
       INSERT INTO calendar_events (household_id, title, event_date, event_type, meal_type, notes)
@@ -120,7 +130,10 @@ router.put('/:id', async (req: Request, res: Response) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: 'Invalid ID' });
-    const { title, event_date, event_type, meal_type, notes } = req.body;
+    const { title, event_date, event_type, meal_type, notes } = req.body ?? {};
+    if (typeof title !== 'string' || !title.trim() || !isDate(event_date)) {
+      return res.status(400).json({ error: 'title and event_date (YYYY-MM-DD) are required' });
+    }
 
     const result = await pool.query(`
       UPDATE calendar_events

@@ -2,6 +2,7 @@ import pool from '../config/database';
 import { pantryKey } from './pantryMatch';
 import { krogerSearchTerm } from './krogerService';
 import { shoppingTerm } from './shoppingTerm';
+import { loadShelfLifeTable, shelfLifeDaysFrom, ShelfLifeRow } from './shelfLife';
 
 // Auto meal planner: fills breakfast/lunch/dinner slots for a date range from
 // the household's own cookbook, aiming at daily calorie and nutrient goals.
@@ -62,7 +63,17 @@ export interface PlannerContext {
   ingredientPrices: Map<string, IngredientPrice>;
   recentlyCooked: Set<number>;
   existing: PlanMeal[];
+  /** Ingredients that keep for months (rice, oil, spices): bought once per plan, not every week. */
+  longLife?: Set<string>;
 }
+
+/** Shelf life, in days, at which an ingredient counts as a long-life staple. */
+export const LONG_LIFE_DAYS = 90;
+/** The same recipe again within this many days counts as a close repeat (planned leftovers excepted). */
+export const MIN_REPEAT_GAP_DAYS = 4;
+const CLOSE_REPEAT_PENALTY = 3.0;
+/** Fewer recipes than this for a planned meal suggests adding the budget staples pack. */
+const SMALL_POOL = 8;
 
 // How well a recipe category suits each meal. 0 / missing = never offered.
 const AFFINITY: Record<Slot, Record<string, number>> = {
@@ -112,7 +123,7 @@ export async function loadContext(householdId: number, from: string, to: string)
       [householdId]
     ),
     pool.query(
-      `SELECT ri.recipe_id, i.name FROM recipe_ingredients ri
+      `SELECT ri.recipe_id, i.name, i.category FROM recipe_ingredients ri
        JOIN ingredients i ON i.id = ri.ingredient_id
        JOIN recipes r ON r.id = ri.recipe_id
        WHERE r.household_id = $1`,
@@ -120,10 +131,7 @@ export async function loadContext(householdId: number, from: string, to: string)
     ),
     pool.query(
       `SELECT i.name FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id
-       WHERE p.household_id = $1 AND (p.is_staple OR COALESCE(p.quantity, 1) > 0)
-       UNION
-       SELECT i.name FROM freezer_items f JOIN ingredients i ON i.id = f.ingredient_id
-       WHERE f.household_id = $1 AND f.quantity > 0`,
+       WHERE p.household_id = $1 AND (p.is_staple OR COALESCE(p.quantity, 1) > 0)`,
       [householdId]
     ),
     pool.query(
@@ -139,6 +147,7 @@ export async function loadContext(householdId: number, from: string, to: string)
     ),
     pool.query('SELECT kroger_location_id FROM households WHERE id = $1', [householdId]),
   ]);
+  const shelfTable: ShelfLifeRow[] = await loadShelfLifeTable().catch(() => []);
 
   const onHand = new Set<string>(pantryRes.rows.map((r) => norm(r.name)));
   const storeLocationId = storeRes.rows[0]?.kroger_location_id as string | undefined;
@@ -164,6 +173,12 @@ export async function loadContext(householdId: number, from: string, to: string)
     const price = term ? pricesByTerm.get(term) : undefined;
     const key = norm(row.name);
     if (price && !ingredientPrices.has(key)) ingredientPrices.set(key, price);
+  }
+
+  const longLife = new Set<string>();
+  for (const row of ingRes.rows) {
+    const days = shelfLifeDaysFrom(shelfTable, row.name, row.category);
+    if (days !== null && days >= LONG_LIFE_DAYS) longLife.add(norm(row.name));
   }
 
   const ingredientsByRecipe = new Map<number, string[]>();
@@ -229,6 +244,7 @@ export async function loadContext(householdId: number, from: string, to: string)
     ingredientPrices,
     recentlyCooked: new Set(historyRes.rows.map((r) => r.recipe_id)),
     existing,
+    longLife,
   };
 }
 
@@ -293,125 +309,254 @@ export function dayTotals(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerCo
   return Array.from(byDate.values());
 }
 
-/** Distinct ingredients to buy, counted per 7-day block (you'd shop again after a week). */
-export function itemsToBuy(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext): number {
-  const blocks = new Map<number, Set<string>>();
-  for (const meal of meals) {
-    if (meal.existing_id) continue;
-    const r = ctx.recipes.get(meal.recipe_id);
-    if (!r) continue;
-    const block = Math.floor(daysBetween(goals.start_date, meal.date) / 7);
-    const set = blocks.get(block) ?? new Set<string>();
-    for (const ing of r.ingredients) if (!ctx.onHand.has(ing)) set.add(ing);
-    blocks.set(block, set);
-  }
-  let total = 0;
-  blocks.forEach((s) => { total += s.size; });
-  return total;
-}
-
-export function estimatePlanCost(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext) {
-  const blocks = new Map<number, Set<string>>();
-  for (const meal of meals) {
-    const recipe = ctx.recipes.get(meal.recipe_id);
-    if (!recipe) continue;
-    const block = Math.floor(daysBetween(goals.start_date, meal.date) / 7);
-    const items = blocks.get(block) ?? new Set<string>();
-    for (const ingredient of recipe.ingredients) {
-      if (ctx.onHand.has(ingredient) || !shoppingTerm(ingredient)) continue;
-      items.add(ingredient);
-    }
-    blocks.set(block, items);
-  }
-
-  let total = 0;
-  let pricedIngredients = 0;
-  let unpricedIngredients = 0;
-  for (const items of blocks.values()) {
-    const seenProducts = new Set<string>();
-    for (const ingredient of items) {
-      const price = ctx.ingredientPrices.get(ingredient);
-      if (!price) {
-        unpricedIngredients++;
-      } else {
-        pricedIngredients++;
-        if (!seenProducts.has(price.productId)) {
-          seenProducts.add(price.productId);
-          total += price.price;
-        }
-      }
-    }
-  }
-
-  return {
-    total: Math.round(total * 100) / 100,
-    priced_ingredients: pricedIngredients,
-    unpriced_ingredients: unpricedIngredients,
-  };
-}
-
 function daysBetween(a: string, b: string) {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 }
 
-/** Lower is better. */
-export function score(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext, usable: Usable): number {
-  let penalty = 0;
-  const plannedDates = new Set(meals.map((m) => m.date));
+const EMPTY_SET: Set<string> = new Set();
 
-  for (const day of dayTotals(meals, goals, ctx, usable)) {
-    if (!plannedDates.has(day.date)) continue;
-    if (day.target) penalty += 2.0 * Math.abs(day.calories - day.target) / day.target;
-    const shares = goals.meal_slots.reduce((s, slot) => s + CALORIE_SHARE[slot], 0);
-    if (usable.protein) penalty += 1.5 * Math.max(0, usable.protein * shares - day.protein) / (usable.protein * shares);
-    if (usable.fiber) penalty += 1.0 * Math.max(0, usable.fiber * shares - day.fiber) / (usable.fiber * shares);
-    if (usable.carbs) penalty += 1.0 * Math.max(0, day.carbs - usable.carbs * shares) / (usable.carbs * shares);
-    if (usable.fat) penalty += 1.0 * Math.max(0, day.fat - usable.fat * shares) / (usable.fat * shares);
+const fallbackPrices = new WeakMap<PlannerContext, number | null>();
+/**
+ * Stand-in price for an ingredient with no store price: the median of the
+ * household's known product prices. Without it, unpriced ingredients count as
+ * free and half-priced recipes look cheaper than fully priced ones.
+ */
+export function fallbackPrice(ctx: PlannerContext): number | null {
+  if (fallbackPrices.has(ctx)) return fallbackPrices.get(ctx)!;
+  const byProduct = new Map<string, number>();
+  ctx.ingredientPrices.forEach((p) => byProduct.set(p.productId, p.price));
+  const prices = [...byProduct.values()].sort((a, b) => a - b);
+  const mid = Math.floor(prices.length / 2);
+  const median = prices.length === 0 ? null
+    : prices.length % 2 ? prices[mid] : (prices[mid - 1] + prices[mid]) / 2;
+  fallbackPrices.set(ctx, median);
+  return median;
+}
+
+interface DayAgg { count: number; calories: number; protein: number; fiber: number; carbs: number; fat: number }
+interface Refs { ingredients: Map<string, number>; products: Map<string, { count: number; price: number }> }
+
+/**
+ * The plan's score, kept up to date as meals are added and removed, so the
+ * search can try thousands of swaps without rescoring the whole plan each
+ * time. Lower is better. score() builds one from scratch; it is the only
+ * definition of the score.
+ *
+ * Shopping is counted per 7-day block (you'd shop again after a week),
+ * except long-life staples, which are bought once for the whole plan.
+ */
+export class PlanScorer {
+  private readonly shares: number;
+  private readonly longLife: Set<string>;
+  private readonly recipeShopping = new Map<number, { buy: string[]; cost: string[] }>();
+  private days = new Map<string, DayAgg>();
+  private dayPenalty = 0;
+  private fit = 0;
+  private uses = new Map<number, PlanMeal[]>();
+  private varietyByRecipe = new Map<number, number>();
+  private variety = 0;
+  private buyBlocks = new Map<string, Map<string, number>>();
+  private costBlocks = new Map<string, Refs>();
+  /** Distinct ingredients to buy, summed over blocks (skips meals already on the calendar). */
+  items = 0;
+  private costTotal = 0;
+  private priced = 0;
+  private unpriced = 0;
+  private readonly planDateSet: Set<string>;
+  private readonly fallback: number | null;
+
+  constructor(private goals: PlannerGoals, private ctx: PlannerContext, private usable: Usable) {
+    this.shares = goals.meal_slots.reduce((s, slot) => s + CALORIE_SHARE[slot], 0);
+    this.fallback = fallbackPrice(ctx);
+    this.longLife = ctx.longLife ?? EMPTY_SET;
+    this.planDateSet = new Set(planDates(goals));
   }
 
-  // Per-meal fit
-  const uses = new Map<number, PlanMeal[]>();
-  for (const meal of meals) {
-    const r = ctx.recipes.get(meal.recipe_id);
-    if (!r) continue;
-    if (!meal.existing_id) {
-      penalty += (1 - affinity(r, meal.slot)) * 0.6;
-      if (usable.calories && r.calories === null) penalty += 0.15;
-      if (r.is_favorite) penalty -= 0.08;
-      penalty -= 0.25 * r.pantryShare;
-      if (ctx.recentlyCooked.has(r.id)) penalty += 0.1;
-    }
-    const list = uses.get(r.id) ?? [];
-    list.push(meal);
-    uses.set(r.id, list);
+  addAll(meals: PlanMeal[]) {
+    for (const m of meals) this.add(m);
+    return this;
+  }
+
+  total(): number {
+    let penalty = this.dayPenalty + this.fit + this.variety;
+    penalty += (this.goals.budget_amount ? 0.04 : 0.015) * this.items;
+    // Budget pressure uses the full estimate, unpriced items included, so a
+    // recipe doesn't look cheap just because its ingredients have no price.
+    if (this.goals.budget_amount && this.priced > 0) penalty += 2 * this.estimatedTotal() / this.goals.budget_amount;
+    return penalty;
+  }
+
+  /** Priced total plus unpriced ingredients at the fallback price. */
+  estimatedTotal() {
+    return this.costTotal + this.unpriced * (this.fallback ?? 0);
+  }
+
+  /**
+   * total is what known store prices add up to; unpriced_estimate is the
+   * guess for the rest, kept separate so the screen can say which is which.
+   */
+  cost() {
+    return {
+      total: Math.round(this.costTotal * 100) / 100,
+      priced_ingredients: this.priced,
+      unpriced_ingredients: this.unpriced,
+      unpriced_estimate: Math.round(this.unpriced * (this.fallback ?? 0) * 100) / 100,
+    };
+  }
+
+  add(meal: PlanMeal) { this.apply(meal, 1); }
+  remove(meal: PlanMeal) { this.apply(meal, -1); }
+
+  private apply(meal: PlanMeal, sign: 1 | -1) {
+    const r = this.ctx.recipes.get(meal.recipe_id);
+    if (!r) return;
+    this.applyDay(meal, r, sign);
+    if (!meal.existing_id) this.fit += sign * this.mealFit(meal, r);
+    this.applyVariety(meal, r, sign);
+    this.applyShopping(meal, r, sign);
+  }
+
+  private mealFit(meal: PlanMeal, r: RecipeInfo) {
+    let p = (1 - affinity(r, meal.slot)) * 0.6;
+    if (this.usable.calories && r.calories === null) p += 0.15;
+    if (r.is_favorite) p -= 0.08;
+    p -= 0.25 * r.pantryShare;
+    if (this.ctx.recentlyCooked.has(r.id)) p += 0.1;
+    return p;
+  }
+
+  // Per-person totals for the day; meals without data count as on-target for their slot.
+  private applyDay(meal: PlanMeal, r: RecipeInfo, sign: 1 | -1) {
+    if (!this.planDateSet.has(meal.date)) return;
+    const u = this.usable;
+    const day = this.days.get(meal.date) ?? { count: 0, calories: 0, protein: 0, fiber: 0, carbs: 0, fat: 0 };
+    this.dayPenalty -= this.penaltyFor(day);
+    const share = CALORIE_SHARE[meal.slot] ?? 0.3;
+    day.count += sign;
+    day.calories += sign * (r.calories ?? (u.calories ? u.calories * share : 0));
+    day.protein += sign * (r.protein ?? (u.protein ?? 0) * share);
+    day.fiber += sign * (r.fiber ?? (u.fiber ?? 0) * share);
+    day.carbs += sign * (r.carbs ?? (u.carbs ?? 0) * share);
+    day.fat += sign * (r.fat ?? (u.fat ?? 0) * share);
+    if (day.count === 0) this.days.delete(meal.date);
+    else this.days.set(meal.date, day);
+    this.dayPenalty += this.penaltyFor(day);
+  }
+
+  private penaltyFor(day: DayAgg) {
+    if (day.count === 0) return 0;
+    const u = this.usable;
+    const shares = this.shares;
+    let p = 0;
+    const target = u.calories ? Math.round(u.calories * shares) : null;
+    if (target) p += 2.0 * Math.abs(day.calories - target) / target;
+    if (u.protein) p += 1.5 * Math.max(0, u.protein * shares - day.protein) / (u.protein * shares);
+    if (u.fiber) p += 1.0 * Math.max(0, u.fiber * shares - day.fiber) / (u.fiber * shares);
+    if (u.carbs) p += 1.0 * Math.max(0, day.carbs - u.carbs * shares) / (u.carbs * shares);
+    if (u.fat) p += 1.0 * Math.max(0, day.fat - u.fat * shares) / (u.fat * shares);
+    return p;
   }
 
   // Variety. Dinner followed by the same thing for next day's lunch is
   // leftovers, which is a feature, so that pair doesn't count as a repeat.
-  uses.forEach((list) => {
-    if (list.length < 2) return;
-    const sorted = [...list].sort((a, b) => a.date.localeCompare(b.date) || SLOTS.indexOf(a.slot) - SLOTS.indexOf(b.slot));
-    let repeats = 0;
-    for (let i = 1; i < sorted.length; i++) {
-      const prev = sorted[i - 1];
-      const cur = sorted[i];
-      const gap = daysBetween(prev.date, cur.date);
-      const leftovers = prev.slot === 'dinner' && cur.slot === 'lunch' && gap === 1;
-      if (leftovers) continue;
-      repeats++;
-      if (gap <= 2) penalty += 0.4;
+  private applyVariety(meal: PlanMeal, r: RecipeInfo, sign: 1 | -1) {
+    const list = this.uses.get(r.id) ?? [];
+    if (sign > 0) list.push(meal);
+    else {
+      const i = list.indexOf(meal);
+      if (i >= 0) list.splice(i, 1);
     }
-    penalty += 0.35 * Math.pow(repeats, 1.3);
-  });
-
-  // Shorter shopping list. Weighs more when the person set a budget.
-  penalty += (goals.budget_amount ? 0.04 : 0.015) * itemsToBuy(meals, goals, ctx);
-  if (goals.budget_amount) {
-    const cost = estimatePlanCost(meals, goals, ctx);
-    if (cost.priced_ingredients > 0) penalty += 2 * cost.total / goals.budget_amount;
+    this.uses.set(r.id, list);
+    this.variety -= this.varietyByRecipe.get(r.id) ?? 0;
+    const v = varietyPenalty(list);
+    this.varietyByRecipe.set(r.id, v);
+    this.variety += v;
   }
 
-  return penalty;
+  private shopping(r: RecipeInfo) {
+    let s = this.recipeShopping.get(r.id);
+    if (!s) {
+      const buy = r.ingredients.filter((i) => !this.ctx.onHand.has(i));
+      s = { buy, cost: buy.filter((i) => shoppingTerm(i)) };
+      this.recipeShopping.set(r.id, s);
+    }
+    return s;
+  }
+
+  private block(meal: PlanMeal, ingredient: string) {
+    return this.longLife.has(ingredient) ? 'plan' : String(Math.floor(daysBetween(this.goals.start_date, meal.date) / 7));
+  }
+
+  private applyShopping(meal: PlanMeal, r: RecipeInfo, sign: 1 | -1) {
+    const { buy, cost } = this.shopping(r);
+    if (!meal.existing_id) {
+      for (const ing of buy) {
+        const key = this.block(meal, ing);
+        const block = this.buyBlocks.get(key) ?? new Map<string, number>();
+        const n = (block.get(ing) ?? 0) + sign;
+        if (n === 0 && sign < 0) this.items--;
+        if (n === 1 && sign > 0) this.items++;
+        if (n === 0) block.delete(ing); else block.set(ing, n);
+        this.buyBlocks.set(key, block);
+      }
+    }
+    for (const ing of cost) {
+      const key = this.block(meal, ing);
+      const block = this.costBlocks.get(key) ?? { ingredients: new Map(), products: new Map() };
+      this.costBlocks.set(key, block);
+      const n = (block.ingredients.get(ing) ?? 0) + sign;
+      if (n === 0) block.ingredients.delete(ing); else block.ingredients.set(ing, n);
+      const appeared = n === 1 && sign > 0;
+      const gone = n === 0 && sign < 0;
+      if (!appeared && !gone) continue;
+      const price = this.ctx.ingredientPrices.get(ing);
+      if (!price) { this.unpriced += sign; continue; }
+      this.priced += sign;
+      const product = block.products.get(price.productId) ?? { count: 0, price: price.price };
+      product.count += sign;
+      if (product.count === 1 && sign > 0) this.costTotal += product.price;
+      if (product.count === 0) { this.costTotal -= product.price; block.products.delete(price.productId); }
+      else block.products.set(price.productId, product);
+    }
+  }
+}
+
+/** Close repeats (within MIN_REPEAT_GAP_DAYS, not planned leftovers) in a recipe's uses, in date order. */
+function closeRepeatPairs(list: PlanMeal[]) {
+  const sorted = [...list].sort((a, b) => a.date.localeCompare(b.date) || SLOTS.indexOf(a.slot) - SLOTS.indexOf(b.slot));
+  let repeats = 0;
+  const close: Array<[PlanMeal, PlanMeal]> = [];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const cur = sorted[i];
+    const gap = daysBetween(prev.date, cur.date);
+    if (prev.slot === 'dinner' && cur.slot === 'lunch' && gap === 1) continue;
+    repeats++;
+    if (gap < MIN_REPEAT_GAP_DAYS) close.push([prev, cur]);
+  }
+  return { repeats, close };
+}
+
+function varietyPenalty(list: PlanMeal[]) {
+  if (list.length < 2) return 0;
+  const { repeats, close } = closeRepeatPairs(list);
+  // A close repeat outweighs any grocery saving, so it only happens when the
+  // slot has too few recipes to avoid it.
+  return CLOSE_REPEAT_PENALTY * close.length + 0.35 * Math.pow(repeats, 1.3);
+}
+
+/** Distinct ingredients to buy (see PlanScorer for how shopping is counted). */
+export function itemsToBuy(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext): number {
+  return new PlanScorer(goals, ctx, usableGoals(goals, ctx)).addAll(meals).items;
+}
+
+export function estimatePlanCost(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext) {
+  return new PlanScorer(goals, ctx, usableGoals(goals, ctx)).addAll(meals).cost();
+}
+
+/** Lower is better. */
+export function score(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext, usable: Usable): number {
+  return new PlanScorer(goals, ctx, usable).addAll(meals).total();
 }
 
 // ---------- Search ----------
@@ -433,6 +578,8 @@ export function candidatesFor(slot: Slot, ctx: PlannerContext): RecipeInfo[] {
 export interface GenerateResult {
   meals: PlanMeal[];
   warnings: string[];
+  /** The cookbook is too thin or too pricey for these goals; the budget staples pack would help. */
+  suggestStaples: boolean;
 }
 
 export function generatePlan(
@@ -470,43 +617,71 @@ export function generatePlan(
 
   const meals: PlanMeal[] = [...existing, ...pinned];
   const fixedCount = meals.length;
+  const scorer = new PlanScorer(goals, ctx, usable).addAll(meals);
 
   // Greedy pass, with a little noise so "Regenerate" gives a different plan.
   for (const spot of free) {
     let best: RecipeInfo | null = null;
     let bestScore = Infinity;
     for (const r of pools[spot.slot]) {
-      meals.push({ date: spot.date, slot: spot.slot, recipe_id: r.id, servings: goals.servings });
-      const s = score(meals, goals, ctx, usable) + rng() * 0.15;
-      meals.pop();
+      const trial: PlanMeal = { date: spot.date, slot: spot.slot, recipe_id: r.id, servings: goals.servings };
+      scorer.add(trial);
+      const s = scorer.total() + rng() * 0.15;
+      scorer.remove(trial);
       if (s < bestScore) { bestScore = s; best = r; }
     }
-    if (best) meals.push({ date: spot.date, slot: spot.slot, recipe_id: best.id, servings: goals.servings });
+    if (best) {
+      const meal: PlanMeal = { date: spot.date, slot: spot.slot, recipe_id: best.id, servings: goals.servings };
+      meals.push(meal);
+      scorer.add(meal);
+    }
   }
 
   // Improvement passes: try every alternative in every free slot.
   for (let pass = 0; pass < 3; pass++) {
     let improved = false;
-    let current = score(meals, goals, ctx, usable);
+    let current = scorer.total();
     for (let i = fixedCount; i < meals.length; i++) {
       const original = meals[i];
       for (const r of pools[original.slot]) {
         if (r.id === meals[i].recipe_id) continue;
         const prev = meals[i];
-        meals[i] = { ...original, recipe_id: r.id };
-        const s = score(meals, goals, ctx, usable);
-        if (s < current - 1e-6) { current = s; improved = true; } else { meals[i] = prev; }
+        const candidate = { ...original, recipe_id: r.id };
+        scorer.remove(prev);
+        scorer.add(candidate);
+        const s = scorer.total();
+        if (s < current - 1e-6) {
+          current = s;
+          improved = true;
+          meals[i] = candidate;
+        } else {
+          scorer.remove(candidate);
+          scorer.add(prev);
+        }
       }
     }
     if (!improved) break;
   }
 
   // Warnings people can act on
+  let suggestStaples = false;
   for (const slot of goals.meal_slots) {
     const n = pools[slot].length;
     if (n === 0) warnings.push(`No ${slot} recipes in your cookbook yet, so ${slot}s are left empty.`);
-    else if (n < 4 && goals.period_days >= 7) warnings.push(`Only ${n} ${slot} recipe${n === 1 ? '' : 's'} in your cookbook, so they repeat. Save a few more to mix it up.`);
+    if (n < SMALL_POOL) suggestStaples = true;
   }
+  const closeBySlot = new Map<Slot, number>();
+  const byRecipe = new Map<number, PlanMeal[]>();
+  for (const m of meals) byRecipe.set(m.recipe_id, [...(byRecipe.get(m.recipe_id) ?? []), m]);
+  byRecipe.forEach((list) => {
+    for (const [prev, cur] of closeRepeatPairs(list).close) {
+      if (prev.existing_id && cur.existing_id) continue;
+      closeBySlot.set(cur.slot, (closeBySlot.get(cur.slot) ?? 0) + 1);
+    }
+  });
+  closeBySlot.forEach((n, slot) => {
+    warnings.push(`${n} ${slot}${n === 1 ? '' : 's'} repeat within ${MIN_REPEAT_GAP_DAYS} days because there aren't enough ${slot} recipes. Save a few more to mix it up.`);
+  });
   const labels: Record<string, string> = { calories: 'calorie', protein: 'protein', fiber: 'fiber', carbs: 'carb', fat: 'fat' };
   const asked: Record<string, number | null> = {
     calories: goals.daily_calories, protein: goals.protein_goal, fiber: goals.fiber_goal,
@@ -521,8 +696,21 @@ export function generatePlan(
   if (goals.budget_amount && !Array.from(ctx.ingredientPrices.values()).length) {
     warnings.push('No recent store prices are available for cost-aware planning. Simmer will favor ingredient reuse instead.');
   }
+  const cost = scorer.cost();
+  const estimate = cost.total + cost.unpriced_estimate;
+  if (goals.budget_amount && cost.priced_ingredients > 0 && estimate > goals.budget_amount * 1.05) {
+    suggestStaples = true;
+    const n = cost.unpriced_ingredients;
+    const guessed = n
+      ? ` (including about $${Math.round(cost.unpriced_estimate)} guessed for ${n} item${n === 1 ? '' : 's'} without a store price)`
+      : '';
+    warnings.push(
+      `Groceries for this plan come to about $${Math.round(estimate)}${guessed}, over your $${Math.round(goals.budget_amount)} budget. ` +
+      `It's the cheapest mix your cookbook allows without repeating meals within ${MIN_REPEAT_GAP_DAYS} days.`
+    );
+  }
 
-  return { meals: sortMeals(meals), warnings };
+  return { meals: sortMeals(meals), warnings, suggestStaples };
 }
 
 export function sortMeals(meals: PlanMeal[]) {
@@ -567,6 +755,7 @@ export function summarize(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerCo
     estimated_grocery_cost: groceryCost.total,
     priced_ingredients: groceryCost.priced_ingredients,
     unpriced_ingredients: groceryCost.unpriced_ingredients,
+    estimated_unpriced_cost: groceryCost.unpriced_estimate,
     used_goals: usable,
   };
 }

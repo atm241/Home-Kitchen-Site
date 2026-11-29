@@ -23,7 +23,8 @@ const VIDEO_MODEL = process.env.VIDEO_IMPORT_MODEL || 'claude-sonnet-5-5';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
-export type Platform = 'tiktok' | 'youtube' | 'instagram' | 'web';
+/** Where a recipe came from. 'simmer' marks the built-in budget staples. */
+export type Platform = 'tiktok' | 'youtube' | 'instagram' | 'web' | 'simmer';
 
 export interface ImportedRecipe extends ParsedRecipe {
   sourceUrl: string;

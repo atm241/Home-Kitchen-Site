@@ -86,6 +86,11 @@ export interface PantryItem {
   unit?: string;
   expiration_date?: string;
   is_staple: boolean;
+  /** Frozen stock: counts as on hand, skips expiry warnings, gets thaw reminders. */
+  is_frozen?: boolean;
+  frozen_on?: string | null;
+  /** Days before a planned meal to move it to the fridge (0–7). */
+  thaw_lead_days?: number;
   last_updated?: string;
 }
 

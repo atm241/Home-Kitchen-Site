@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getMonthly: vi.fn(),
   useItUp: vi.fn(),
   getThawReminders: vi.fn(),
+  thaw: vi.fn(),
   getHistory: vi.fn(),
   plannerStatus: vi.fn(),
   recipeEstimates: vi.fn(),
@@ -22,7 +23,7 @@ vi.mock('../../services/api', () => ({
   calendarApi: { getCombined: mocks.getCombined },
   mealsApi: { delete: mocks.deleteMeal, clearRange: mocks.clearRange },
   budgetApi: { getMonthly: mocks.getMonthly, getHistory: mocks.getHistory },
-  pantryApi: { useItUp: mocks.useItUp, getThawReminders: mocks.getThawReminders },
+  pantryApi: { useItUp: mocks.useItUp, getThawReminders: mocks.getThawReminders, thaw: mocks.thaw },
   plannerApi: { status: mocks.plannerStatus },
   groceryApi: { generate: mocks.generate },
   storesApi: { recipeEstimates: mocks.recipeEstimates },
@@ -114,7 +115,7 @@ describe('home week grocery action', () => {
     expect(screen.getByText('~$4.00 per recipe · ~$2.00 per serving')).toBeInTheDocument();
   });
 
-  it('surfaces due thaw reminders on the week plan', async () => {
+  const dueReminder = () => {
     const today = formatDate(new Date());
     const tomorrow = formatDate(addDays(new Date(), 1));
     mocks.getCombined.mockResolvedValue({
@@ -128,21 +129,48 @@ describe('home week grocery action', () => {
         meal_date: tomorrow,
         meal_type: 'dinner',
         thaw_date: today,
-        freezer_item_id: 1,
+        pantry_id: 7,
         ingredient_name: 'chicken breasts',
         quantity_to_thaw: 2,
         unit: 'count',
-        quantity_in_freezer: 1,
-        freezer_unit: 'count',
+        quantity_on_hand: 1,
+        unit_on_hand: 'count',
         enough_in_freezer: false,
         thaw_lead_days: 1,
       }],
     });
+  };
 
+  it('surfaces due thaw reminders on the week plan', async () => {
+    dueReminder();
     render(<MemoryRouter><Home /></MemoryRouter>);
 
     expect(await screen.findByText('Move from freezer to fridge')).toBeInTheDocument();
-    expect(screen.getAllByText(/only 1 count recorded/)).toHaveLength(2);
+    expect(screen.getAllByText(/freezer has 1 count for all planned meals/)).toHaveLength(2);
     expect(screen.getByText(/Thaw now/)).toBeInTheDocument();
+  });
+
+  it('marks a frozen item thawed and clears its reminders', async () => {
+    dueReminder();
+    mocks.thaw.mockResolvedValue({ data: {} });
+    render(<MemoryRouter><Home /></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark thawed' }));
+
+    await waitFor(() => expect(mocks.thaw).toHaveBeenCalledWith(7));
+    await waitFor(() => expect(screen.queryByText('Move from freezer to fridge')).not.toBeInTheDocument());
+    expect(screen.queryByText(/Thaw now/)).not.toBeInTheDocument();
+  });
+
+  it('refetches thaw reminders after a meal is removed', async () => {
+    dueReminder();
+    mocks.deleteMeal.mockResolvedValue({});
+    render(<MemoryRouter><Home /></MemoryRouter>);
+
+    await screen.findByText('Move from freezer to fridge');
+    const callsBefore = mocks.getThawReminders.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Chicken dinner' }));
+
+    await waitFor(() => expect(mocks.getThawReminders.mock.calls.length).toBeGreaterThan(callsBefore));
   });
 });

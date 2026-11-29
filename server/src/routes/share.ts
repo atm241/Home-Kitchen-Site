@@ -16,22 +16,40 @@ const router = express.Router();
 const KEY_PREFIX = 'sk_';
 const hashKey = (key: string) => crypto.createHash('sha256').update(key).digest('hex');
 
+// Database failures still answer with a `message`, which the Shortcut shows as-is.
+const failed = (res: Response, error: unknown, what: string) => {
+  console.error(`Share ${what} failed:`, error);
+  res.status(500).json({ error: `Failed to ${what}`, message: 'Simmer had a problem. Try again in a moment.' });
+};
+
 // Does this user have a share key? (The key itself is never shown again.)
 router.get('/key', requireAuth, async (req: Request, res: Response) => {
-  const result = await pool.query('SELECT import_key_hash FROM users WHERE id = $1', [req.userId]);
-  res.json({ hasKey: Boolean(result.rows[0]?.import_key_hash) });
+  try {
+    const result = await pool.query('SELECT import_key_hash FROM users WHERE id = $1', [req.userId]);
+    res.json({ hasKey: Boolean(result.rows[0]?.import_key_hash) });
+  } catch (error) {
+    failed(res, error, 'load share key');
+  }
 });
 
 // Create (or replace) this user's share key. Returned once, in plain text.
 router.post('/key', requireAuth, async (req: Request, res: Response) => {
-  const key = KEY_PREFIX + crypto.randomBytes(24).toString('base64url');
-  await pool.query('UPDATE users SET import_key_hash = $1 WHERE id = $2', [hashKey(key), req.userId]);
-  res.status(201).json({ key });
+  try {
+    const key = KEY_PREFIX + crypto.randomBytes(24).toString('base64url');
+    await pool.query('UPDATE users SET import_key_hash = $1 WHERE id = $2', [hashKey(key), req.userId]);
+    res.status(201).json({ key });
+  } catch (error) {
+    failed(res, error, 'create share key');
+  }
 });
 
 router.delete('/key', requireAuth, async (req: Request, res: Response) => {
-  await pool.query('UPDATE users SET import_key_hash = NULL WHERE id = $1', [req.userId]);
-  res.json({ success: true });
+  try {
+    await pool.query('UPDATE users SET import_key_hash = NULL WHERE id = $1', [req.userId]);
+    res.json({ success: true });
+  } catch (error) {
+    failed(res, error, 'remove share key');
+  }
 });
 
 async function requireShareKey(req: Request, res: Response, next: NextFunction) {
@@ -40,10 +58,15 @@ async function requireShareKey(req: Request, res: Response, next: NextFunction) 
   if (!key.startsWith(KEY_PREFIX)) {
     return res.status(401).json({ error: 'Missing share key', message: 'Missing share key. Set it up again in the app.' });
   }
-  const result = await pool.query(
-    'SELECT id, household_id FROM users WHERE import_key_hash = $1',
-    [hashKey(key)]
-  );
+  let result;
+  try {
+    result = await pool.query(
+      'SELECT id, household_id FROM users WHERE import_key_hash = $1',
+      [hashKey(key)]
+    );
+  } catch (error) {
+    return failed(res, error, 'check share key');
+  }
   if (result.rows.length === 0) {
     return res.status(401).json({ error: 'Invalid share key', message: 'That share key no longer works. Make a new one in the app.' });
   }

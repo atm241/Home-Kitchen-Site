@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { addDays, parseISO } from 'date-fns';
 import {
@@ -55,6 +55,9 @@ const Planner: React.FC = () => {
   const [recipes, setRecipes] = useState<Record<number, PlanRecipeCard>>({});
   const [summary, setSummary] = useState<PlanSummary | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [suggestStaples, setSuggestStaples] = useState(false);
+  const [addingStaples, setAddingStaples] = useState(false);
+  const [staplesAdded, setStaplesAdded] = useState<number | null>(null);
   const [busy, setBusy] = useState<'generate' | 'save' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [addToGrocery, setAddToGrocery] = useState(true);
@@ -117,6 +120,7 @@ const Planner: React.FC = () => {
       setRecipes(res.data.recipes);
       setSummary(res.data.summary);
       setWarnings(res.data.warnings ?? []);
+      setSuggestStaples(Boolean(res.data.suggest_staples));
       setStep('review');
       window.scrollTo({ top: 0 });
     } catch (err) {
@@ -126,12 +130,35 @@ const Planner: React.FC = () => {
     }
   };
 
+  // Adds the staples pack, then rebuilds the plan keeping the person's picks.
+  const addStaples = async () => {
+    setAddingStaples(true);
+    setError(null);
+    try {
+      const res = await recipesApi.addStaplesPack();
+      setStaplesAdded(res.data.added);
+      setSuggestStaples(false);
+      await build(meals.filter((m) => m.pinned && !m.existing_id));
+    } catch (err) {
+      setError(errorMessage(err, "Couldn't add the budget staples"));
+    } finally {
+      setAddingStaples(false);
+    }
+  };
+
+  // Quick edits fire overlapping requests; only the latest one may update the
+  // page, so an older summary or picker list can't land on top of a newer one.
+  const evaluateRequest = useRef(0);
+  const pickerRequest = useRef(0);
+
   const updateMeals = async (next: PlanMeal[], extra: Record<number, PlanRecipeCard> = {}) => {
     setMeals(next);
     setRecipes((r) => ({ ...r, ...extra }));
     if (!goals) return;
+    const request = ++evaluateRequest.current;
     try {
       const res = await plannerApi.evaluate({ goals, meals: next });
+      if (request !== evaluateRequest.current) return;
       setSummary(res.data.summary);
       setRecipes((r) => ({ ...r, ...res.data.recipes }));
     } catch {
@@ -158,14 +185,16 @@ const Planner: React.FC = () => {
     setPickerIds([]);
     setPickerLoading(true);
     if (!allRecipes) recipesApi.getAll().then((r) => setAllRecipes(r.data)).catch(() => setAllRecipes([]));
+    const request = ++pickerRequest.current;
     try {
       const res = await plannerApi.alternatives({ goals, meals, ...target });
+      if (request !== pickerRequest.current) return;
       setRecipes((r) => ({ ...r, ...res.data.recipes }));
       setPickerIds(res.data.recipe_ids);
     } catch {
-      setPickerIds([]);
+      if (request === pickerRequest.current) setPickerIds([]);
     } finally {
-      setPickerLoading(false);
+      if (request === pickerRequest.current) setPickerLoading(false);
     }
   };
 
@@ -451,9 +480,14 @@ const Planner: React.FC = () => {
           </div>
           {summary.priced_ingredients > 0 && (
             <div className={styles.stat}>
-              <span className={styles.statValue}>~${summary.estimated_grocery_cost.toFixed(2)}</span>
+              <span className={styles.statValue}>
+                ~${(summary.estimated_grocery_cost + (summary.estimated_unpriced_cost ?? 0)).toFixed(2)}
+              </span>
               <span className={styles.statLabel}>
-                estimated grocery cost{summary.unpriced_ingredients > 0 ? ` · ${summary.unpriced_ingredients} ingredients unpriced` : ''}
+                estimated grocery cost
+                {summary.unpriced_ingredients > 0 && (summary.estimated_unpriced_cost
+                  ? ` · ~$${summary.estimated_unpriced_cost.toFixed(0)} of it guessed for ${summary.unpriced_ingredients} unpriced item${summary.unpriced_ingredients === 1 ? '' : 's'}`
+                  : ` · ${summary.unpriced_ingredients} ingredients unpriced`)}
               </span>
             </div>
           )}
@@ -466,16 +500,29 @@ const Planner: React.FC = () => {
         </div>
       )}
 
-      {warnings.length > 0 && (
+      {(warnings.length > 0 || suggestStaples) && (
         <ul className={styles.warnings}>
           {warnings.map((w) => (
             <li key={w}><Icon name="alert" size={15} /> {w}</li>
           ))}
+          {suggestStaples && (
+            <li className={styles.staplesOffer}>
+              <span>Simmer has 14 cheap staple recipes (5 breakfasts, 9 batch dinners and soups) built on rice, beans, oats and eggs. Add them and plan again?</span>
+              <button className="btn btn-secondary" onClick={addStaples} disabled={addingStaples || busy !== null}>
+                {addingStaples ? 'Adding…' : 'Add budget staples'}
+              </button>
+            </li>
+          )}
         </ul>
+      )}
+      {staplesAdded !== null && (
+        <p className={styles.priceNote} role="status">
+          Added {staplesAdded} budget staple recipe{staplesAdded === 1 ? '' : 's'} to your cookbook. You can edit or delete them there.
+        </p>
       )}
       {summary && summary.priced_ingredients > 0 && (
         <p className={styles.priceNote}>
-          Package-based estimate from recent store prices; the same item is counted once per shopping week, after pantry items.
+          Package-based estimate from recent store prices, after pantry items: fresh food is counted once per shopping week, long-life staples like rice and spices once for the whole plan. Items without a store price are guessed at a typical package price.
         </p>
       )}
 

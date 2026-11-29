@@ -350,6 +350,20 @@
   gap: 8px;
 }
 
+.staplesOffer {
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.staplesOffer span {
+  flex: 1 1 260px;
+}
+
 .warnings svg {
   flex-shrink: 0;
   margin-top: 2px;

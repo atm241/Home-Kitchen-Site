@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import pool from '../config/database';
+import { isDate, isMonth } from '../utils/validate';
 
 const router = express.Router();
 
@@ -13,15 +14,14 @@ export async function receiptSpend(householdId: number, from: string, to: string
   return parseFloat(r.rows[0].total);
 }
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Get budget for a specific week
 router.get('/', async (req: Request, res: Response) => {
   try {
     const { week_start_date } = req.query;
 
-    if (!week_start_date) {
-      return res.status(400).json({ error: 'week_start_date is required' });
+    if (!isDate(week_start_date)) {
+      return res.status(400).json({ error: 'week_start_date (YYYY-MM-DD) is required' });
     }
 
     const result = await pool.query(
@@ -65,7 +65,7 @@ router.post('/', async (req: Request, res: Response) => {
   try {
     const { week_start_date, budget_amount, calorie_budget } = req.body;
 
-    if (!week_start_date || budget_amount === undefined) {
+    if (!isDate(week_start_date) || budget_amount === undefined || !Number.isFinite(Number(budget_amount))) {
       return res.status(400).json({ error: 'week_start_date and budget_amount are required' });
     }
 
@@ -101,8 +101,8 @@ router.patch('/:week_start_date/actual', async (req: Request, res: Response) => 
     const { week_start_date } = req.params;
     const { actual_cost } = req.body;
 
-    if (actual_cost === undefined) {
-      return res.status(400).json({ error: 'actual_cost is required' });
+    if (!isDate(week_start_date) || actual_cost === undefined || !Number.isFinite(Number(actual_cost))) {
+      return res.status(400).json({ error: 'a valid week and numeric actual_cost are required' });
     }
 
     // Upsert so recording spend works even when no budget was set for the week
@@ -125,6 +125,7 @@ router.patch('/:week_start_date/actual', async (req: Request, res: Response) => 
 router.post('/:week_start_date/recalculate', async (req: Request, res: Response) => {
   try {
     const { week_start_date } = req.params;
+    if (!isDate(week_start_date)) return res.status(400).json({ error: 'week_start_date must be YYYY-MM-DD' });
 
     const groceryResult = await pool.query(
       'SELECT SUM(estimated_price * quantity) as total FROM grocery_list WHERE week_start_date = $1 AND household_id = $2',
@@ -215,8 +216,8 @@ router.get('/receipts', async (req: Request, res: Response) => {
     const to = String(req.query.to || '');
     const params: unknown[] = [req.householdId];
     let where = 'household_id = $1';
-    if (DATE_RE.test(from)) { params.push(from); where += ` AND purchased_on >= $${params.length}`; }
-    if (DATE_RE.test(to)) { params.push(to); where += ` AND purchased_on <= $${params.length}`; }
+    if (isDate(from)) { params.push(from); where += ` AND purchased_on >= $${params.length}`; }
+    if (isDate(to)) { params.push(to); where += ` AND purchased_on <= $${params.length}`; }
     const result = await pool.query(
       `SELECT id, total, store_name, to_char(purchased_on, 'YYYY-MM-DD') AS purchased_on
        FROM grocery_receipts WHERE ${where} ORDER BY purchased_on DESC, id DESC LIMIT 100`,
@@ -238,7 +239,7 @@ router.post('/receipts', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'total must be a positive amount' });
     }
     const store = typeof req.body.store_name === 'string' ? req.body.store_name.trim().slice(0, 100) || null : null;
-    const purchasedOn = DATE_RE.test(String(req.body.purchased_on || '')) ? req.body.purchased_on : null;
+    const purchasedOn = isDate(req.body.purchased_on) ? req.body.purchased_on : null;
     const result = await pool.query(
       `INSERT INTO grocery_receipts (household_id, total, store_name, purchased_on)
        VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE))
@@ -270,14 +271,14 @@ router.delete('/receipts/:id', async (req: Request, res: Response) => {
 router.get('/monthly', async (req: Request, res: Response) => {
   try {
     const { month } = req.query; // expects YYYY-MM
-    if (!month || !/^\d{4}-\d{2}$/.test(month as string)) {
+    if (!isMonth(month)) {
       return res.status(400).json({ error: 'month is required in YYYY-MM format' });
     }
 
     const [year, mon] = (month as string).split('-').map(Number);
     const firstDay = `${month}-01`;
-    const lastDay = new Date(year, mon, 0); // last day of month
-    const lastDayStr = lastDay.toISOString().split('T')[0];
+    // Day 0 of next month in UTC = last day of this month, whatever the server's timezone.
+    const lastDayStr = new Date(Date.UTC(year, mon, 0)).toISOString().split('T')[0];
 
     // Get monthly budget settings
     const monthlyResult = await pool.query(
@@ -323,7 +324,7 @@ router.get('/monthly', async (req: Request, res: Response) => {
 router.post('/monthly', async (req: Request, res: Response) => {
   try {
     const { month, budget_amount, calorie_budget, protein_goal, carbs_goal, fat_goal } = req.body;
-    if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+    if (!isMonth(month)) {
       return res.status(400).json({ error: 'month is required in YYYY-MM format' });
     }
     if (budget_amount === undefined) {
@@ -344,7 +345,7 @@ router.post('/monthly', async (req: Request, res: Response) => {
     // Re-fetch with aggregated costs
     const [year, mon] = month.split('-').map(Number);
     const firstDay = `${month}-01`;
-    const lastDay = new Date(year, mon, 0).toISOString().split('T')[0];
+    const lastDay = new Date(Date.UTC(year, mon, 0)).toISOString().split('T')[0];
     const weeklyResult = await pool.query(`
       SELECT
         COALESCE(SUM(estimated_cost), 0) AS estimated_cost,

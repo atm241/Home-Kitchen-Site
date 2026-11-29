@@ -177,6 +177,32 @@
   font-weight: 600;
 }
 
+.thawStrip li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.thawButton {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--primary);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--primary-strong);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.thawButton:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .thawError {
   background: var(--danger-soft);
   color: var(--danger-strong);

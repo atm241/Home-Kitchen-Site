@@ -84,25 +84,14 @@ CREATE TABLE IF NOT EXISTS pantry (
     unit VARCHAR(50),
     expiration_date DATE,
     is_staple BOOLEAN DEFAULT FALSE, -- for items like olive oil, butter, spices
+    -- Frozen stock: counts as on hand, skips expiry warnings, and scheduled
+    -- meals that use it get a thaw reminder thaw_lead_days ahead.
+    is_frozen BOOLEAN NOT NULL DEFAULT FALSE,
+    frozen_on DATE,
+    thaw_lead_days SMALLINT NOT NULL DEFAULT 1 CONSTRAINT pantry_thaw_lead_days_check CHECK (thaw_lead_days BETWEEN 0 AND 7),
     last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(household_id, ingredient_id)
 );
-
--- Frozen stock is tracked separately from fresh pantry quantities so both
--- can exist for the same ingredient and scheduled meals can prompt thawing.
-CREATE TABLE IF NOT EXISTS freezer_items (
-    id SERIAL PRIMARY KEY,
-    household_id INTEGER NOT NULL REFERENCES households(id) ON DELETE CASCADE,
-    ingredient_id INTEGER NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
-    quantity DECIMAL(10, 2) NOT NULL DEFAULT 1,
-    unit VARCHAR(50) NOT NULL DEFAULT 'count',
-    frozen_on DATE NOT NULL DEFAULT CURRENT_DATE,
-    thaw_lead_days SMALLINT NOT NULL DEFAULT 1 CHECK (thaw_lead_days BETWEEN 0 AND 7),
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (household_id, ingredient_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_freezer_items_household ON freezer_items (household_id);
 
 -- Grocery store prices
 CREATE TABLE IF NOT EXISTS grocery_prices (

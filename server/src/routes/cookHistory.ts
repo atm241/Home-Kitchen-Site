@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import pool from '../config/database';
+import { intInRange } from '../utils/validate';
 import { belongsToHousehold } from '../utils/ownership';
 
 const router = express.Router();
@@ -7,7 +8,8 @@ const router = express.Router();
 // Get cook history (most recent first)
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const limit = parseInt(req.query.limit as string) || 50;
+    const limit = req.query.limit === undefined ? 50 : intInRange(req.query.limit, 1, 500);
+    if (limit === null) return res.status(400).json({ error: 'limit must be 1–500' });
     const result = await pool.query(
       `SELECT ch.*, r.image_url, r.category, r.calories
        FROM cook_history ch

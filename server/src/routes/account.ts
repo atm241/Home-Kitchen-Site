@@ -14,8 +14,8 @@ router.get('/export', async (req: Request, res: Response) => {
   const h = req.householdId;
   try {
     const q = async (sql: string) => (await pool.query(sql, [h])).rows;
-    const [household, members, recipes, ingredients, meals, pantry, grocery, cooked, receipts, plan, events] = await Promise.all([
-      q('SELECT name, created_at FROM households WHERE id = $1'),
+    const [household, members, recipes, ingredients, meals, pantry, grocery, cooked, receipts, plan, events, weekly, monthly] = await Promise.all([
+      q('SELECT name, kroger_store_name AS store_name, kroger_location_id AS store_location_id, created_at FROM households WHERE id = $1'),
       q('SELECT name, email, created_at FROM users WHERE household_id = $1 ORDER BY id'),
       q(`SELECT id, name, description, source_url, source_platform, source_author, category, servings,
                 prep_time, cook_time, instructions, calories, protein, carbs, fat, fiber, image_url,
@@ -27,7 +27,8 @@ router.get('/export', async (req: Request, res: Response) => {
       q(`SELECT to_char(sm.meal_date, 'YYYY-MM-DD') AS date, sm.meal_type, r.name AS recipe, sm.servings, sm.notes
          FROM scheduled_meals sm LEFT JOIN recipes r ON r.id = sm.recipe_id
          WHERE sm.household_id = $1 ORDER BY sm.meal_date, sm.id`),
-      q(`SELECT i.name, i.category, p.quantity, p.unit, p.expiration_date, p.is_staple
+      q(`SELECT i.name, i.category, p.quantity, p.unit, p.expiration_date, p.is_staple,
+                p.is_frozen, p.frozen_on, p.thaw_lead_days
          FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id WHERE p.household_id = $1 ORDER BY i.name`),
       q(`SELECT gl.week_start_date, i.name, gl.quantity, gl.unit, gl.is_purchased
          FROM grocery_list gl JOIN ingredients i ON i.id = gl.ingredient_id
@@ -38,6 +39,10 @@ router.get('/export', async (req: Request, res: Response) => {
                 carbs_limit, fat_limit, meal_slots, servings
          FROM meal_plan_preferences WHERE household_id = $1`),
       q('SELECT title, event_date, event_type, meal_type, notes FROM calendar_events WHERE household_id = $1 ORDER BY event_date'),
+      q(`SELECT week_start_date, budget_amount, estimated_cost, actual_cost, calorie_budget
+         FROM budgets WHERE household_id = $1 ORDER BY week_start_date`),
+      q(`SELECT month, budget_amount, calorie_budget, protein_goal, carbs_goal, fat_goal
+         FROM monthly_budgets WHERE household_id = $1 ORDER BY month`),
     ]);
 
     const byRecipe = new Map<number, unknown[]>();
@@ -59,6 +64,8 @@ router.get('/export', async (req: Request, res: Response) => {
       receipts,
       plan_settings: plan[0] ?? null,
       calendar_events: events,
+      weekly_budgets: weekly,
+      monthly_budgets: monthly,
     });
   } catch (error) {
     console.error('Error exporting data:', error);

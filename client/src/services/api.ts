@@ -105,6 +105,8 @@ export const accountApi = {
 // Recipes
 export const recipesApi = {
   getAll: () => api.get<Recipe[]>('/recipes'),
+  /** Add Simmer's budget staple recipes to the cookbook (skips ones already added). */
+  addStaplesPack: () => api.post<{ added: number; skipped: number; recipe_ids: number[] }>('/recipes/staples-pack'),
   getOne: (id: number) => api.get<Recipe>(`/recipes/${id}`),
   create: (recipe: CreateRecipeInput) => api.post<Recipe>('/recipes', recipe),
   // Ingredients are sent like a new recipe's (name, amount), not as saved rows.
@@ -221,17 +223,6 @@ export interface BarcodeProduct {
   imageUrl: string | null;
 }
 
-export interface FreezerItem {
-  id: number;
-  ingredient_id: number;
-  ingredient_name: string;
-  category?: string;
-  quantity: number;
-  unit: string;
-  frozen_on: string;
-  thaw_lead_days: number;
-}
-
 export interface ThawReminder {
   meal_id: number;
   recipe_id: number;
@@ -239,12 +230,12 @@ export interface ThawReminder {
   meal_date: string;
   meal_type: string | null;
   thaw_date: string;
-  freezer_item_id: number;
+  pantry_id: number;
   ingredient_name: string;
   quantity_to_thaw: number | null;
   unit: string | null;
-  quantity_in_freezer: number;
-  freezer_unit: string;
+  quantity_on_hand: number | null;
+  unit_on_hand: string | null;
   enough_in_freezer: boolean | null;
   thaw_lead_days: number;
 }
@@ -256,12 +247,8 @@ export const pantryApi = {
   add: (item: Partial<PantryItem>) => api.post<PantryItem>('/pantry', item),
   update: (id: number, item: Partial<PantryItem>) => api.put<PantryItem>(`/pantry/${id}`, item),
   remove: (id: number) => api.delete(`/pantry/${id}`),
-  getFreezer: () => api.get<FreezerItem[]>('/pantry/freezer'),
-  addToFreezer: (item: Omit<FreezerItem, 'id' | 'ingredient_name' | 'category'>) =>
-    api.post<FreezerItem>('/pantry/freezer', item),
-  updateFreezer: (id: number, item: Pick<FreezerItem, 'quantity' | 'unit' | 'frozen_on' | 'thaw_lead_days'>) =>
-    api.put<FreezerItem>(`/pantry/freezer/${id}`, item),
-  removeFromFreezer: (id: number) => api.delete(`/pantry/freezer/${id}`),
+  /** Move a frozen item to the fridge (clears the frozen flag, sets a fridge expiry). */
+  thaw: (id: number) => api.post<PantryItem>(`/pantry/${id}/thaw`),
   getThawReminders: (startDate: string, endDate: string) =>
     api.get<ThawReminder[]>('/pantry/thaw-reminders', { params: { start_date: startDate, end_date: endDate } }),
   addServings: (data: { scheduled_meal_id: number; servings_made: number; date_made: string }) =>
@@ -502,9 +489,12 @@ export interface PlanSummary {
   planned_days: number;
   items_to_buy: number;
   distinct_recipes: number;
+  /** What known store prices add up to. */
   estimated_grocery_cost: number;
   priced_ingredients: number;
   unpriced_ingredients: number;
+  /** A guess for the unpriced ingredients, at the median known product price. */
+  estimated_unpriced_cost?: number;
   used_goals: { calories: number | null; protein: number | null; fiber: number | null; carbs: number | null; fat: number | null };
 }
 
@@ -529,6 +519,8 @@ export interface PlanResponse {
   recipes: Record<number, PlanRecipeCard>;
   summary: PlanSummary;
   warnings?: string[];
+  /** The cookbook is too thin or pricey for these goals and the household doesn't have the budget staples yet. */
+  suggest_staples?: boolean;
 }
 
 export const plannerApi = {

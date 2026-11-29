@@ -14,10 +14,13 @@ router.get('/config', (_req: Request, res: Response) => {
 
 // Invalidates every login token the user has, then returns a fresh one for
 // the device that asked, so it stays signed in.
-async function signOutEverywhere(userId: number, householdId: number): Promise<string> {
+// Bumps token_version (invalidating every other session) and, when given,
+// sets the new password in the same statement so the two can't come apart.
+async function signOutEverywhere(userId: number, householdId: number, newPasswordHash?: string): Promise<string> {
   const result = await pool.query(
-    'UPDATE users SET token_version = token_version + 1 WHERE id = $1 RETURNING token_version',
-    [userId]
+    `UPDATE users SET token_version = token_version + 1, password_hash = COALESCE($2, password_hash)
+     WHERE id = $1 RETURNING token_version`,
+    [userId, newPasswordHash ?? null]
   );
   return signToken({ userId, householdId, v: result.rows[0].token_version });
 }
@@ -81,7 +84,7 @@ router.post('/signup', async (req: Request, res: Response) => {
     const token = signToken({ userId: user.id, householdId: user.household_id, v: 0 });
     res.status(201).json({ token, user: { id: user.id, email: user.email, name: user.name } });
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error signing up:', error);
     res.status(500).json({ error: 'Failed to create account' });
   } finally {
@@ -137,7 +140,7 @@ router.post('/change-password', requireAuth, async (req: Request, res: Response)
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ error: 'currentPassword and newPassword are required' });
     }
-    if (newPassword.length < 8) {
+    if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' || newPassword.length < 8) {
       return res.status(400).json({ error: 'New password must be at least 8 characters' });
     }
 
@@ -151,10 +154,9 @@ router.post('/change-password', requireAuth, async (req: Request, res: Response)
       return res.status(400).json({ error: 'Current password is incorrect' });
     }
 
-    const passwordHash = await hashPassword(newPassword);
-    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, req.userId]);
     // A new password signs out every other device (whoever knew the old one).
-    res.json({ success: true, token: await signOutEverywhere(req.userId!, req.householdId!) });
+    const passwordHash = await hashPassword(newPassword);
+    res.json({ success: true, token: await signOutEverywhere(req.userId!, req.householdId!, passwordHash) });
   } catch (error) {
     console.error('Error changing password:', error);
     res.status(500).json({ error: 'Failed to change password' });
