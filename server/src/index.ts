@@ -1,5 +1,6 @@
 import * as dotenv from 'dotenv';
 import { createApp } from './app';
+import { startPricePrefetch } from './services/pricePrefetch';
 
 dotenv.config();
 
@@ -38,6 +39,7 @@ app.listen(port, () => {
   console.log(`⚡️[server]: Server is running at http://localhost:${port}`);
   console.log(`Node version: ${process.versions.node}`);
   console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
+  startPricePrefetch();
 });
 
 export default app;

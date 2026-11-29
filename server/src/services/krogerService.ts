@@ -16,7 +16,7 @@ import { shoppingTerm } from './shoppingTerm';
 
 // Read per call (not at import) so tests can point it at a local fake server.
 const api = () => process.env.KROGER_API_BASE || 'https://api.kroger.com/v1';
-const CACHE_DAYS = 3;
+export const CACHE_DAYS = 3;
 const CONCURRENCY = 6;
 
 const http = axios.create({
@@ -214,11 +214,25 @@ function isTheProduct(desc: string, headWord: string): boolean {
   return !/\b(with|marinated|topped|flavou?red|stuffed|filled|seasoned with|in a)\b|\s&\s/.test(` ${before} `);
 }
 
-async function lookupPrice(locationId: string, name: string): Promise<PriceMatch | null> {
-  const term = krogerSearchTerm(name);
-  if (term.replace(/\s/g, '').length < 3) return null;
+/** Shortest search Kroger accepts, ignoring spaces. */
+export function searchableTerm(term: string): boolean {
+  return term.replace(/\s/g, '').length >= 3;
+}
 
-  const cached = await pool.query(
+/**
+ * The store's best match for one item, from the cache when it's fresh.
+ * force skips the cache read, so the background refresh can renew a price
+ * before it expires.
+ */
+export async function lookupPrice(
+  locationId: string,
+  name: string,
+  { force = false }: { force?: boolean } = {}
+): Promise<PriceMatch | null> {
+  const term = krogerSearchTerm(name);
+  if (!searchableTerm(term)) return null;
+
+  const cached = force ? { rows: [] as any[] } : await pool.query(
     `SELECT product_id, description, size, price, promo_price FROM kroger_price_cache
      WHERE location_id = $1 AND term = $2 AND fetched_at > CURRENT_TIMESTAMP - ($3 * INTERVAL '1 day')`,
     [locationId, term, CACHE_DAYS]

@@ -13,6 +13,7 @@ import { parseRecipePhoto, AllowedImageType } from '../services/recipePhotoParse
 import { reserveAiCall } from '../services/aiQuota';
 import { cleanText } from '../utils/cleanText';
 import { BUDGET_STAPLES, STAPLES_DESCRIPTION } from '../data/budgetStaples';
+import { triggerPricePrefetch } from '../services/pricePrefetch';
 
 const router = express.Router();
 
@@ -442,6 +443,7 @@ router.post('/staples-pack', async (req: Request, res: Response) => {
         ingredients: staple.ingredients,
       }));
     }
+    if (ids.length) triggerPricePrefetch();
     res.status(ids.length ? 201 : 200).json({
       added: ids.length,
       skipped: BUDGET_STAPLES.length - ids.length,

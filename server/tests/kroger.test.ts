@@ -6,6 +6,8 @@ import type { AddressInfo } from 'net';
 import pool from '../src/config/database';
 import { priceItems, findStores, resetKrogerToken } from '../src/services/krogerService';
 import { createRecipe, signUp } from './helpers';
+import { prefetchLocation, termsToFetch } from '../src/services/pricePrefetch';
+import { loadContext } from '../src/services/mealPlanner';
 
 const LOCATION = 'TEST0001';
 const calls = { token: 0, products: 0 };
@@ -203,5 +205,94 @@ describe('/api/stores', () => {
   it('rejects a malformed store id', async () => {
     const user = await signUp();
     expect((await user.api.put('/api/stores/mine').send({ locationId: "1'; DROP TABLE x;--" })).status).toBe(400);
+  });
+});
+
+describe('price prefetch', () => {
+  const PREFETCH_LOCATION = 'TEST0002';
+
+  async function cookbookAtStore() {
+    const user = await signUp();
+    await pool.query('UPDATE households SET kroger_location_id = $1 WHERE id = $2', [PREFETCH_LOCATION, user.householdId]);
+    const res = await user.api.post('/api/recipes').send({
+      name: 'Garlic lemon beans',
+      servings: 2,
+      instructions: 'Cook.',
+      ingredients: [
+        { name: 'lemons', quantity: 2, unit: 'whole' },
+        { name: 'garlic cloves, minced', quantity: 3, unit: 'clove' },
+        { name: 'dragonfruit powder', quantity: 1, unit: 'tablespoon' },
+      ],
+    });
+    expect(res.status).toBe(201);
+    return user;
+  }
+
+  const age = (term: string, days: number) => pool.query(
+    `UPDATE kroger_price_cache SET fetched_at = CURRENT_TIMESTAMP - ($3 * INTERVAL '1 day')
+     WHERE location_id = $1 AND term = $2`,
+    [PREFETCH_LOCATION, term, days]
+  );
+
+  beforeEach(async () => {
+    await pool.query('DELETE FROM kroger_price_cache WHERE location_id = $1', [PREFETCH_LOCATION]);
+    await pool.query('UPDATE households SET kroger_location_id = NULL WHERE kroger_location_id = $1', [PREFETCH_LOCATION]);
+  });
+
+  afterAll(async () => {
+    await pool.query('DELETE FROM kroger_price_cache WHERE location_id = $1', [PREFETCH_LOCATION]);
+    await pool.query('UPDATE households SET kroger_location_id = NULL WHERE kroger_location_id = $1', [PREFETCH_LOCATION]);
+  });
+
+  it('prices cookbook ingredients ahead of time, so the planner has them', async () => {
+    const user = await cookbookAtStore();
+    const first = await prefetchLocation(PREFETCH_LOCATION, { pauseMs: 0 });
+    expect(first).toMatchObject({ looked_up: 3, found: 2, failed: 0, remaining: 0 });
+    expect(calls.products).toBe(3);
+
+    const ctx = await loadContext(user.householdId, '2026-12-01', '2026-12-07');
+    expect(ctx.ingredientPrices.get('lemon')).toMatchObject({ price: 0.79 });
+    expect(ctx.ingredientPrices.get('garlic')).toMatchObject({ price: 0.69 });
+
+    // Nothing is stale, so a second run makes no calls.
+    expect(await prefetchLocation(PREFETCH_LOCATION, { pauseMs: 0 })).toMatchObject({ looked_up: 0 });
+    expect(calls.products).toBe(3);
+  });
+
+  it('renews prices before they expire and retries misses only after two weeks', async () => {
+    await cookbookAtStore();
+    await prefetchLocation(PREFETCH_LOCATION, { pauseMs: 0 });
+    await age('lemons', 2.5);
+    await age('dragonfruit powder', 5);
+    expect((await termsToFetch(PREFETCH_LOCATION)).map((t) => t.term)).toEqual(['lemons']);
+
+    await age('dragonfruit powder', 15);
+    // Oldest first.
+    expect((await termsToFetch(PREFETCH_LOCATION)).map((t) => t.term)).toEqual(['dragonfruit powder', 'lemons']);
+    const before = calls.products;
+    expect(await prefetchLocation(PREFETCH_LOCATION, { pauseMs: 0 })).toMatchObject({ looked_up: 2 });
+    expect(calls.products).toBe(before + 2);
+    expect(await termsToFetch(PREFETCH_LOCATION)).toEqual([]);
+  });
+
+  it('stays under its per-run limit and leaves the rest for later', async () => {
+    await cookbookAtStore();
+    expect(await prefetchLocation(PREFETCH_LOCATION, { max: 1, pauseMs: 0 })).toMatchObject({ looked_up: 1, remaining: 2 });
+    expect(await termsToFetch(PREFETCH_LOCATION)).toHaveLength(2);
+  });
+
+  it('stops at once when Kroger rejects the credentials', async () => {
+    await cookbookAtStore();
+    process.env.KROGER_CLIENT_SECRET = 'wrong';
+    resetKrogerToken();
+    try {
+      const r = await prefetchLocation(PREFETCH_LOCATION, { pauseMs: 0 });
+      expect(r.looked_up).toBe(0);
+      expect(r.stopped).toMatch(/credentials/);
+      // Two workers each fail once before seeing the stop.
+      expect(r.failed).toBeLessThanOrEqual(2);
+    } finally {
+      process.env.KROGER_CLIENT_SECRET = 'secret';
+    }
   });
 });

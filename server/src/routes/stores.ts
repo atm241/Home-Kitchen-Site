@@ -3,6 +3,7 @@ import express, { Request, Response } from 'express';
 import pool from '../config/database';
 import { isDate } from '../utils/validate';
 import { KrogerError, findStores, krogerConfigured, priceItems } from '../services/krogerService';
+import { triggerPricePrefetch } from '../services/pricePrefetch';
 import { shoppingTerm } from '../services/shoppingTerm';
 
 const router = express.Router();
@@ -52,6 +53,8 @@ router.put('/mine', async (req: Request, res: Response) => {
       'UPDATE households SET kroger_location_id = $1, kroger_store_name = $2 WHERE id = $3',
       [locationId, storeName, req.householdId]
     );
+    // Price the cookbook at the new store now, not at the next scheduled run.
+    triggerPricePrefetch();
     res.json({ store: { locationId, name: storeName } });
   } catch (error) {
     sendError(res, error, 'Failed to save store');
