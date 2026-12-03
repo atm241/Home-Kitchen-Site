@@ -4,6 +4,7 @@ import { scrapeRecipe } from './recipeScraper';
 import { categorizeIngredient } from './ingredientCategorizer';
 import { categorizeRecipe } from './recipeCategorizer';
 import { ImportError, Platform, importVideoRecipe, normalizeSharedLink } from './videoRecipeImporter';
+import { isBlockedAddressError } from '../utils/safeHttp';
 
 export { ImportError };
 
@@ -37,6 +38,14 @@ export async function insertRecipe(householdId: number, data: RecipeInsert): Pro
     ? data.category
     : await categorizeRecipe(data.name, data.description, data.category);
 
+  // Categorizing can call the AI, so do it all before taking a connection and
+  // opening the transaction. Otherwise a slow API holds a pooled connection
+  // per import, and a bulk import can use up the pool.
+  const ingredients = [];
+  for (const ing of data.ingredients || []) {
+    ingredients.push({ ...ing, category: ing.category || await categorizeIngredient(ing.name) });
+  }
+
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -54,12 +63,11 @@ export async function insertRecipe(householdId: number, data: RecipeInsert): Pro
     ]);
     const recipeId = recipeResult.rows[0].id;
 
-    for (const ing of data.ingredients || []) {
-      const cat = ing.category || await categorizeIngredient(ing.name);
+    for (const ing of ingredients) {
       const ingResult = await client.query(`
         INSERT INTO ingredients (household_id, name, category) VALUES ($1,$2,$3)
         ON CONFLICT (household_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id
-      `, [householdId, ing.name, cat]);
+      `, [householdId, ing.name, ing.category]);
       await client.query(`
         INSERT INTO recipe_ingredients (recipe_id, ingredient_id, quantity, unit, notes)
         VALUES ($1,$2,$3,$4,$5)
@@ -101,7 +109,12 @@ export async function importFromLink(householdId: number, rawUrl: string): Promi
   }
 
   if (platform === 'web') {
-    const scraped = await scrapeRecipe(url).catch(() => null);
+    const scraped = await scrapeRecipe(url).catch(error => {
+      if (isBlockedAddressError(error)) {
+        throw new ImportError("Links to private or local network addresses can't be imported.", 400);
+      }
+      return null;
+    });
     if (!scraped?.name) {
       throw new ImportError("Couldn't find a recipe on that page.");
     }

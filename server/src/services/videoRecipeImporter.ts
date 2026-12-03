@@ -1,4 +1,3 @@
-import axios from 'axios';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -9,6 +8,7 @@ import { scrapeRecipe } from './recipeScraper';
 import { normalizeIngredients } from './ingredientNormalizer';
 import { ParsedRecipe, RECIPE_JSON_SHAPE, RECIPE_JSON_RULES, parseRecipeResponse } from './recipeJson';
 import { reserveAiCall } from './aiQuota';
+import { createSafeHttp } from '../utils/safeHttp';
 
 // Sonnet 5.5 turns captions into recipes well at half Opus's price. Set
 // VIDEO_IMPORT_MODEL=claude-opus-5-5 in .env if results get worse.
@@ -41,9 +41,9 @@ export class ImportError extends Error {
 }
 
 // Identify honestly as this app rather than posing as a browser or crawler.
-const http = axios.create({
-  timeout: 15000,
-  maxRedirects: 5,
+// Thumbnails and short-link redirects can point anywhere, so this uses the
+// client that refuses private network addresses.
+const http = createSafeHttp({
   headers: { 'User-Agent': 'SimmerRecipeImporter/1.0', 'Accept-Language': 'en-US,en;q=0.9' },
 });
 

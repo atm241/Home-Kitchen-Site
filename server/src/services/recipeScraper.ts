@@ -1,7 +1,10 @@
-import axios from 'axios';
 import * as cheerio from 'cheerio';
-import { categorizeIngredient } from './ingredientCategorizer';
 import { cleanText } from '../utils/cleanText';
+import { createSafeHttp, isBlockedAddressError } from '../utils/safeHttp';
+
+// The URL comes from whoever shared the link: refuse private network
+// addresses, and cap the time and size of the download.
+const http = createSafeHttp({ responseType: 'text' });
 
 export interface ScrapedRecipe {
   name: string;
@@ -27,7 +30,7 @@ export interface ScrapedRecipe {
 
 export async function scrapeRecipe(url: string): Promise<ScrapedRecipe> {
   try {
-    const response = await axios.get(url);
+    const response = await http.get(url);
     const $ = cheerio.load(response.data);
 
     // Try to find JSON-LD schema first (most recipe sites use this)
@@ -249,6 +252,7 @@ export async function scrapeRecipe(url: string): Promise<ScrapedRecipe> {
 
     return recipe;
   } catch (error: any) {
+    if (isBlockedAddressError(error)) throw error;
     console.error('Error scraping recipe:', error);
     console.error('Error details:', error.message);
     if (error.response) {
