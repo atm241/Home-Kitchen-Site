@@ -104,6 +104,8 @@ const Pantry: React.FC = () => {
   const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
   const [lookingUpBarcode, setLookingUpBarcode] = useState(false);
   const [pendingRemovals, setPendingRemovals] = useState<{ id: number; name: string }[]>([]);
+  // Items logged as thrown away in the last 30 days, from the food log.
+  const [tossedRecently, setTossedRecently] = useState(0);
   // Timers live in refs so undo can cancel them outside a state updater, and
   // so they can be cleared if the page unmounts.
   const removalTimers = useRef(new Map<number, { item: PantryItem; timeoutId: ReturnType<typeof setTimeout> }>());
@@ -114,6 +116,7 @@ const Pantry: React.FC = () => {
     loadIngredients();
     loadRecommendations(false);
     loadUseItUp();
+    loadTossedRecently();
   }, []);
 
   // Leaving the page commits any removals still waiting on Undo, rather than
@@ -144,6 +147,15 @@ const Pantry: React.FC = () => {
       setUseItUp(response.data);
     } catch (error) {
       console.error('Error loading use-it-up data:', error);
+    }
+  };
+
+  const loadTossedRecently = async () => {
+    try {
+      const response = await pantryApi.events(30, 'tossed');
+      setTossedRecently(response.data.length);
+    } catch {
+      // Only a summary line; the page works without it.
     }
   };
 
@@ -275,6 +287,26 @@ const Pantry: React.FC = () => {
     setPantryItems(prev =>
       [...prev, entry.item].sort((a, b) => a.ingredient_name.localeCompare(b.ingredient_name))
     );
+  };
+
+  // From the "removed" toast: the item went in the bin rather than being used
+  // up, so it's recorded as waste instead of just deleted.
+  const handleTossRemoved = async (id: number) => {
+    const entry = removalTimers.current.get(id);
+    setPendingRemovals(prev => prev.filter(p => p.id !== id));
+    // Too late: the plain delete already went out.
+    if (!entry) return;
+    clearTimeout(entry.timeoutId);
+    removalTimers.current.delete(id);
+    try {
+      await pantryApi.toss(id);
+      setTossedRecently(n => n + 1);
+      showNotification('success', `${entry.item.ingredient_name} logged as tossed`);
+    } catch (error) {
+      console.error('Error recording tossed item:', error);
+      showNotification('error', "Couldn't record that. The item is back in your pantry.");
+      loadPantry();
+    }
   };
 
   const handleEditItem = (item: PantryItem) => {
@@ -518,6 +550,7 @@ const Pantry: React.FC = () => {
           <p className={styles.subtitle}>
             {pantryItems.length} item{pantryItems.length === 1 ? '' : 's'}
             {categories.length > 0 && ` in ${categories.length} categor${categories.length === 1 ? 'y' : 'ies'}`}
+            {tossedRecently > 0 && ` · ${tossedRecently} tossed in the last 30 days`}
           </p>
         </div>
         <div className={styles.toolbar}>
@@ -1252,7 +1285,10 @@ const Pantry: React.FC = () => {
         <div className={styles.undoToastContainer}>
           {pendingRemovals.map(entry => (
             <div key={entry.id} className={styles.undoToast}>
-              <span>{entry.name} removed</span>
+              <span className={styles.undoToastText}>{entry.name} removed</span>
+              <button className={styles.tossButton} onClick={() => handleTossRemoved(entry.id)}>
+                Tossed it
+              </button>
               <button className={styles.undoButton} onClick={() => handleUndoRemove(entry.id)}>
                 Undo
               </button>

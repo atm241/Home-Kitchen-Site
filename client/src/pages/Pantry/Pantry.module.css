@@ -1121,6 +1121,24 @@
   text-decoration: underline;
 }
 
+.undoToastText {
+  flex: 1;
+}
+
+/* Secondary to Undo: records the removal as waste. */
+.tossButton {
+  color: #FFFFFF;
+  opacity: 0.85;
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.tossButton:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+
 
 .suggestedHint {
   color: var(--muted);

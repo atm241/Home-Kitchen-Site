@@ -12,6 +12,9 @@ import type {
   GroceryPrice,
   MealPortion,
   CookHistoryEntry,
+  CookDeductionSuggestion,
+  KitchenEvent,
+  PantryUsed,
 } from '../types';
 
 // Same origin everywhere: nginx proxies /api in production, and the Vite dev
@@ -264,6 +267,14 @@ export const pantryApi = {
       params: { name, category },
     }),
   lookupBarcode: (code: string) => api.get<BarcodeProduct>(`/pantry/barcode/${code}`),
+  /** Record an item (or part of it) as thrown away. Without a quantity, the whole item. */
+  toss: (id: number, quantity?: number) =>
+    api.post<{ removed: boolean; tossed: number | null; unit: string | null; remaining: number }>(
+      `/pantry/${id}/toss`, quantity === undefined ? {} : { quantity }
+    ),
+  /** The food log: what was stocked, used and tossed in the last `days` days. */
+  events: (days = 30, kind?: KitchenEvent['kind']) =>
+    api.get<KitchenEvent[]>('/pantry/events', { params: kind ? { days, kind } : { days } }),
 };
 
 // Scheduled Meals
@@ -408,9 +419,21 @@ export const recommendationsApi = {
 export const cookHistoryApi = {
   getAll: (limit?: number) =>
     api.get<CookHistoryEntry[]>('/cook-history', limit ? { params: { limit } } : undefined),
-  log: (entry: { recipe_id?: number; recipe_name: string; servings_cooked?: number }) =>
-    api.post<CookHistoryEntry>('/cook-history', entry),
-  delete: (id: number) => api.delete(`/cook-history/${id}`),
+  /** Suggested pantry deductions for cooking a recipe, to review before logging. */
+  preview: (recipeId: number, servingsCooked: number) =>
+    api.post<{ rows: CookDeductionSuggestion[] }>('/cook-history/preview', {
+      recipe_id: recipeId, servings_cooked: servingsCooked,
+    }),
+  /** Log a cook; deductions (in the pantry's units) come out of the pantry in the same step. */
+  log: (entry: {
+    recipe_id?: number;
+    recipe_name: string;
+    servings_cooked?: number;
+    deductions?: { pantry_id: number; quantity: number }[];
+  }) => api.post<CookHistoryEntry & { pantry_used: PantryUsed[] }>('/cook-history', entry),
+  /** restore puts back what the cook took out of the pantry (the Undo right after logging). */
+  delete: (id: number, restore = false) =>
+    api.delete<{ restored: number }>(`/cook-history/${id}`, restore ? { params: { restore: true } } : undefined),
 };
 
 export default api;
