@@ -67,6 +67,10 @@ describe('grocery list', () => {
     const added = await user.api.post('/api/grocery').send({ ingredient_name: 'lemons', quantity: 3, unit: 'unit', week_start_date: WEEK_START });
     expect(added.status).toBe(201);
 
+    // Phones resend saved check-offs, so a malformed one must be refused, not retried forever on a 500.
+    for (const is_purchased of ['yes', null, 1]) {
+      expect((await user.api.patch(`/api/grocery/${added.body.id}/purchase`).send({ is_purchased })).status).toBe(400);
+    }
     expect((await user.api.patch(`/api/grocery/${added.body.id}/purchase`).send({ is_purchased: true })).status).toBe(200);
     let list = (await user.api.get(`/api/grocery?week_start_date=${WEEK_START}`)).body;
     expect(list.find((i: { id: number }) => i.id === added.body.id).is_purchased).toBe(true);

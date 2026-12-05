@@ -633,3 +633,48 @@
     width: 44px;
   }
 }
+
+/* Check-offs waiting on the phone for signal, or no connection at all.
+   Pinned to the screen: you're usually scrolled down the list when it matters. */
+.syncBanner {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #FFFFFF;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  box-shadow: var(--shadow-lg);
+}
+
+.syncBanner svg {
+  flex-shrink: 0;
+}
+
+/* Clear of the tab bar and the round add button that rises out of it. */
+@media (max-width: 860px) {
+  .syncBanner {
+    bottom: calc(var(--tabbar-height) + var(--safe-bottom) + 44px);
+  }
+}
+
+/* Shopping mode covers the tab bar, so the banner sits in its top bar. */
+.shoppingTopBar .syncBanner {
+  position: static;
+  transform: none;
+  width: auto;
+  max-width: 640px;
+  margin: 0 auto;
+  border-radius: 12px;
+  box-shadow: none;
+}
