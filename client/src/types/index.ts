@@ -179,6 +179,41 @@ export interface MealPortion {
   created_at?: string;
 }
 
+/** A suggested pantry deduction for a cook, for the review dialog. */
+export interface CookDeductionSuggestion {
+  pantry_id: number;
+  name: string;
+  /** What the recipe calls for, as written. */
+  recipe_amount: string;
+  have: number | null;
+  unit: string | null;
+  /** In the pantry's unit; null when the units can't be converted. */
+  suggested: number | null;
+  is_staple: boolean;
+  include: boolean;
+}
+
+export interface PantryUsed {
+  pantry_id: number;
+  name: string;
+  used: number;
+  unit: string | null;
+  remaining: number;
+}
+
+/** One entry in the household's food log. */
+export interface KitchenEvent {
+  id: number;
+  kind: 'stocked' | 'used' | 'tossed';
+  item_name: string;
+  quantity: string | null;
+  unit: string | null;
+  recipe_id: number | null;
+  cook_history_id: number | null;
+  created_at: string;
+  user_name: string | null;
+}
+
 export interface CookHistoryEntry {
   id: number;
   recipe_id?: number;

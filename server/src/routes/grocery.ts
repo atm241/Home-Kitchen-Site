@@ -10,6 +10,7 @@ import { cacheExpiry } from '../utils/recommendationCache';
 import { getExpirationDate } from '../services/shelfLife';
 import { displayName } from '../services/shoppingTerm';
 import { pantryMatcher } from '../services/pantryMatch';
+import { recordEvent } from '../services/kitchenEvents';
 import { syncPlanGroceryList } from '../services/planGrocery';
 
 // Each row also carries display_name, a tidy name for the list ("c. heavy
@@ -408,6 +409,10 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
         `, [quantity, unit, expirationDate, existing.id]);
         existing.quantity = quantity;
         existing.unit = unit;
+        await recordEvent(client, {
+          householdId: householdId!, userId: req.userId, kind: 'stocked', ingredientId: existing.ingredient_id,
+          itemName: existing.name, quantity: item.quantity, unit: item.unit, details: { from: 'grocery_list' },
+        });
       } else {
         // The tidy name's own ingredient, made if the household doesn't have it yet.
         let ingredientId = item.ingredient_id;
@@ -433,6 +438,10 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
         );
         pantryRows.push({ id: inserted.rows[0].id, ingredient_id: ingredientId, name, quantity: item.quantity, unit: item.unit, is_staple: false });
         findInPantry = pantryMatcher(pantryRows);
+        await recordEvent(client, {
+          householdId: householdId!, userId: req.userId, kind: 'stocked', ingredientId,
+          itemName: name, quantity: item.quantity, unit: item.unit, details: { from: 'grocery_list' },
+        });
       }
 
       addedCount++;
