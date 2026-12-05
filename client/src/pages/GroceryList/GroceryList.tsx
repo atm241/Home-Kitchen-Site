@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { addDays, isValid, startOfWeek } from 'date-fns';
 import { useLocation } from 'react-router-dom';
 import { groceryApi, recommendationsApi, plannerApi, calendarApi, IngredientCombo, BudgetStatus, PriceEstimate, PriceEstimateItem } from '../../services/api';
@@ -7,6 +7,7 @@ import { GroceryItem } from '../../types';
 import { getWeekStartDate, getWeekEndDate, formatDate, parseDate } from '../../utils/dateUtils';
 import Icon from '../../components/Icon/Icon';
 import LogReceiptDialog from '../../components/LogReceipt/LogReceiptDialog';
+import { flushPending, isNetworkError, pendingCount, queueCheck, withPending } from '../../utils/groceryQueue';
 import styles from './GroceryList.module.css';
 
 const UNITS = ['unit', 'cup', 'tablespoon', 'teaspoon', 'ounce', 'pound', 'gram', 'kilogram', 'liter', 'milliliter'];
@@ -23,6 +24,9 @@ interface ListRow {
   items: GroceryItem[];
   is_purchased: boolean;
 }
+
+// How often an open list checks for changes made on another phone.
+const REFRESH_MS = 15_000;
 
 const roundQty = (n: number) => String(Math.round(n * 100) / 100);
 
@@ -94,17 +98,43 @@ const GroceryList: React.FC = () => {
   const currentWeekStartDate = getWeekStartDate();
   const [manualItem, setManualItem] = useState({ name: '', quantity: '1', unit: 'unit' });
 
-  const loadGroceryList = useCallback(async () => {
+  // Check-offs saved on this phone that haven't reached the server, and
+  // whether the last attempt to reach it failed.
+  const [unsent, setUnsent] = useState(pendingCount);
+  const [offline, setOffline] = useState(() => !navigator.onLine);
+  // Bumped by every change made here. A refresh that started before one is
+  // thrown away, so it can't briefly undo a tap with what the server had then.
+  const editVersion = useRef(0);
+  const touched = () => {
+    editVersion.current++;
+  };
+
+  // `quiet` refreshes in the background, without the loading screen.
+  const loadGroceryList = useCallback(async (quiet = false) => {
+    const startedAt = editVersion.current;
     try {
-      setLoading(true);
+      if (!quiet) setLoading(true);
       const response = await groceryApi.getList(weekStartDate);
-      setGroceryItems(response.data);
+      if (quiet && editVersion.current !== startedAt) return;
+      setGroceryItems(withPending(response.data));
     } catch (error) {
-      console.error('Error loading grocery list:', error);
+      if (!quiet) console.error('Error loading grocery list:', error);
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }, [weekStartDate]);
+
+  // Sends any saved check-offs, then picks up what others changed.
+  const sync = useCallback(async () => {
+    const result = await flushPending(groceryApi.markPurchased);
+    setUnsent(pendingCount());
+    setOffline(result.offline || !navigator.onLine);
+    if (result.dropped > 0) {
+      setNotification({ type: 'error', message: 'Someone removed an item you checked off' });
+      setTimeout(() => setNotification(null), 4000);
+    }
+    await loadGroceryList(true);
+  }, [loadGroceryList]);
 
   const loadPlannedMealCount = useCallback(async () => {
     setPlannedMealCount(null);
@@ -121,9 +151,33 @@ const GroceryList: React.FC = () => {
   }, [weekStartDate, weekEndDate]);
 
   useEffect(() => {
-    loadGroceryList();
+    // Check-offs left on the phone from last time go as soon as the list is up.
+    loadGroceryList().then(() => {
+      if (pendingCount() > 0) sync();
+    });
     loadPlannedMealCount();
-  }, [loadGroceryList, loadPlannedMealCount]);
+  }, [loadGroceryList, loadPlannedMealCount, sync]);
+
+  // Keep the list current while it's open: when the app comes back to the
+  // front, when the signal returns, and every so often while it's on screen.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') sync();
+    };
+    const onOffline = () => setOffline(true);
+    const timer = window.setInterval(onVisible, REFRESH_MS);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    window.addEventListener('online', onVisible);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+      window.removeEventListener('online', onVisible);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [sync]);
 
   useEffect(() => {
     loadIngredientCombos(false); // Only load cached combos
@@ -194,17 +248,18 @@ const GroceryList: React.FC = () => {
     }
   };
 
-  const handleTogglePurchased = async (id: number, isPurchased: boolean) => {
-    // Update right away so checking things off in the store feels instant.
+  // Saved on the phone first and shown right away, then sent; with no signal
+  // it waits on the phone and goes when the connection is back.
+  const handleTogglePurchased = (id: number, isPurchased: boolean) => {
+    touched();
+    queueCheck(id, isPurchased);
+    setUnsent(pendingCount());
     setGroceryItems((items) => items.map((item) => (item.id === id ? { ...item, is_purchased: isPurchased } : item)));
-    try {
-      await groceryApi.markPurchased(id, isPurchased);
-    } catch (error) {
-      console.error('Error updating grocery item:', error);
-      setGroceryItems((items) => items.map((item) => (item.id === id ? { ...item, is_purchased: !isPurchased } : item)));
-      showNotification('error', 'Could not update that item');
-    }
+    sync();
   };
+
+  const offlineMessage = (error: unknown, fallback: string) =>
+    isNetworkError(error) ? 'No signal. Adding and removing items needs a connection.' : fallback;
 
   const handleAddManualItem = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -217,21 +272,23 @@ const GroceryList: React.FC = () => {
         unit: manualItem.unit,
         week_start_date: weekStartDate,
       });
+      touched();
       setGroceryItems((items) => [...items, response.data]);
       setManualItem({ name: '', quantity: '1', unit: 'unit' });
     } catch (error) {
       console.error('Error adding manual item:', error);
-      showNotification('error', 'Failed to add item');
+      showNotification('error', offlineMessage(error, 'Failed to add item'));
     }
   };
 
   const handleDeleteItem = async (id: number) => {
     try {
       await groceryApi.delete(id);
+      touched();
       setGroceryItems((items) => items.filter((item) => item.id !== id));
     } catch (error) {
       console.error('Error deleting grocery item:', error);
-      showNotification('error', 'Failed to delete item');
+      showNotification('error', offlineMessage(error, 'Failed to delete item'));
     }
   };
 
@@ -308,6 +365,15 @@ const GroceryList: React.FC = () => {
     return <div className={styles.loading}>Loading grocery list…</div>;
   }
 
+  const syncBanner = (unsent > 0 || offline) && (
+    <div className={styles.syncBanner} role="status">
+      <Icon name="refresh" size={15} />
+      {unsent > 0
+        ? `${unsent} check-off${unsent === 1 ? '' : 's'} saved on this phone. ${unsent === 1 ? 'It' : 'They'}'ll sync when you have signal.`
+        : 'No connection. This is the last copy of the list this phone saw.'}
+    </div>
+  );
+
   const rows = Object.values(groupedItems).flat();
   const total = rows.length;
   const checkedRows = rows.filter((r) => r.is_purchased).length;
@@ -332,6 +398,7 @@ const GroceryList: React.FC = () => {
           <div className={styles.progressBar}>
             <div className={styles.progressFill} style={{ width: `${progress}%` }} />
           </div>
+          {syncBanner}
         </div>
 
         <div className={styles.shoppingList}>
@@ -453,6 +520,8 @@ const GroceryList: React.FC = () => {
           )}
         </div>
       </header>
+
+      {syncBanner}
 
       <form onSubmit={handleAddManualItem} className={styles.quickAdd}>
         <Icon name="plus" size={18} className={styles.quickAddIcon} />

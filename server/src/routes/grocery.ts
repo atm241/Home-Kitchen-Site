@@ -276,6 +276,7 @@ router.patch('/:id/purchase', async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: 'Invalid ID' });
     const { is_purchased } = req.body;
+    if (typeof is_purchased !== 'boolean') return res.status(400).json({ error: 'is_purchased must be true or false' });
 
     const result = await pool.query(`
       UPDATE grocery_list

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { authApi, AuthUser, Household, SignupInput, getToken, setToken, clearToken } from '../services/api';
+import { forgetPending } from '../utils/groceryQueue';
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -56,6 +57,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = () => {
     clearToken();
+    // Unsent check-offs belong to this account; don't send them as the next one.
+    forgetPending();
     setUser(null);
     setHousehold(null);
   };
