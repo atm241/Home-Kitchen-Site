@@ -24,6 +24,15 @@ async function main() {
   await client.connect();
 
   try {
+    // Bootstrap a completely empty database (e.g. single-file docker-compose.ghcr.yml
+    // without a local schema.sql mount into Postgres's initdb folder).
+    const baseCheck = await client.query("SELECT to_regclass('public.households') AS tbl");
+    const schemaPath = path.join(__dirname, 'schema.sql');
+    if (!baseCheck.rows[0]?.tbl && fs.existsSync(schemaPath)) {
+      console.log('Fresh database detected — applying schema.sql ...');
+      await client.query(fs.readFileSync(schemaPath, 'utf8'));
+    }
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         filename VARCHAR(255) PRIMARY KEY,

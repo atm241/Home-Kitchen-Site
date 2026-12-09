@@ -36,6 +36,8 @@ export const testEnv: Record<string, string> = {
   AI_DAILY_LIMIT_VIDEO: '',
   AI_DAILY_LIMIT_PHOTO: '',
   AI_DAILY_LIMIT_RECEIPT: '',
+  MEDIA_WORKER_URL: '',
+  MEDIA_WORKER_SECRET: '',
 };
 
 /** Refuses anything but a database whose name ends in _test. */

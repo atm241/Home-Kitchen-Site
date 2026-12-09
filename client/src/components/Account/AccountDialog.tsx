@@ -91,9 +91,22 @@ const AccountDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <p className={layout.passwordHint}>
             Every recipe, meal plan, pantry and grocery list in your household, as one file.
           </p>
-          <button className="btn btn-secondary" onClick={downloadData} disabled={busy !== null}>
-            <Icon name="download" size={16} /> {busy === 'export' ? 'Preparing…' : 'Download'}
-          </button>
+          <div className={styles.dataActions}>
+            <button className="btn btn-secondary" onClick={downloadData} disabled={busy !== null}>
+              <Icon name="download" size={16} /> {busy === 'export' ? 'Preparing…' : 'Download'}
+            </button>
+            <button
+              type="button"
+              className={styles.migrateLink}
+              onClick={() => {
+                onClose();
+                navigate('/import#migrate');
+              }}
+              disabled={busy !== null}
+            >
+              <Icon name="upload" size={15} /> Import from Paprika, Mealie, or Tandoor
+            </button>
+          </div>
         </section>
 
         <section className={styles.section}>

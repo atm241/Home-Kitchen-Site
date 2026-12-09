@@ -123,6 +123,8 @@ export const recipesApi = {
   importFromUrl: (url: string) => api.post<Recipe & { duplicate?: boolean }>('/recipes/import', { url }),
   pantryMatch: () => api.get<Record<number, PantryCoverage>>('/recipes/pantry-match'),
   importBulk: (urls: string[]) => api.post<BulkImportResult>('/recipes/import-bulk', { urls }),
+  importArchive: (data: { format: ArchiveFormat; filename?: string; data_base64: string }) =>
+    api.post<ArchiveImportResult>('/recipes/import-archive', data),
   importFromSpoonacular: (id: number) => api.post<Recipe>(`/recipes/import-spoonacular/${id}`),
   filterByNutrition: (params: { maxCarbs?: number; minProtein?: number; dietaryTag?: string }) =>
     api.get<Recipe[]>('/recipes/filter/nutritional', { params }),
@@ -452,6 +454,23 @@ export interface BulkImportResult {
     recipeId?: number;
     error?: string;
   }>;
+}
+
+export type ArchiveFormat = 'auto' | 'paprika' | 'mealie' | 'tandoor';
+
+export interface ArchiveImportRecipeResult {
+  id?: number;
+  name: string;
+  status: 'imported' | 'skipped' | 'failed';
+  error?: string;
+}
+
+export interface ArchiveImportResult {
+  format: 'paprika' | 'mealie' | 'tandoor';
+  imported: number;
+  skipped: number;
+  failed: number;
+  recipes: ArchiveImportRecipeResult[];
 }
 
 export interface IngredientCombo {

@@ -72,8 +72,9 @@ export function createApp({ rateLimits = true }: AppOptions = {}): Express {
     legacyHeaders: false,
     message: { error: 'Too many requests. Please slow down.' },
   });
-  // Large limit so base64 photos (recipe images, receipts) fit in JSON bodies
-  app.use(express.json({ limit: '20mb' }));
+  // Large limit so base64 photos (recipe images, receipts) and 15MB recipe
+  // migration archives fit in JSON bodies.
+  app.use(express.json({ limit: '25mb' }));
   app.use(express.urlencoded({ extended: true }));
 
   // Uploaded recipe images are stored on disk and served statically

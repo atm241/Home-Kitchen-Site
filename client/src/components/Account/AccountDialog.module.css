@@ -52,3 +52,31 @@
   background: var(--surface);
   color: var(--ink);
 }
+
+.dataActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.migrateLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--primary);
+  text-align: left;
+  padding: 6px 2px;
+}
+
+.migrateLink:hover:not(:disabled) {
+  color: var(--primary-strong);
+  text-decoration: underline;
+}
+
+.migrateLink:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

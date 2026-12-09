@@ -15,6 +15,11 @@ import { cleanText } from '../utils/cleanText';
 import { BUDGET_STAPLES, STAPLES_DESCRIPTION } from '../data/budgetStaples';
 import { triggerPricePrefetch } from '../services/pricePrefetch';
 import { detectImageType } from '../utils/imageMagic';
+import {
+  MAX_ARCHIVE_BYTES,
+  RequestedArchiveFormat,
+  parseRecipeArchive,
+} from '../services/migrationImporters';
 
 const router = express.Router();
 
@@ -319,6 +324,141 @@ router.post('/import-bulk', async (req: Request, res: Response) => {
 
   console.log(`📥 Bulk import: ${imported} imported, ${skipped} skipped, ${failed} failed`);
   res.status(201).json({ imported, skipped, failed, results });
+});
+
+const ALLOWED_ARCHIVE_FORMATS = new Set<RequestedArchiveFormat>(['auto', 'paprika', 'mealie', 'tandoor']);
+
+// 1-click cookbook migration: import recipes from a Paprika (.paprikarecipes /
+// .paprikarecipe), Mealie (JSON or backup ZIP), or Tandoor (export ZIP or JSON).
+router.post('/import-archive', async (req: Request, res: Response) => {
+  try {
+    const { format = 'auto', filename, data_base64 } = req.body ?? {};
+    if (typeof data_base64 !== 'string' || !data_base64.trim()) {
+      return res.status(400).json({ error: 'Archive data (data_base64) is required' });
+    }
+    if (typeof format !== 'string' || !ALLOWED_ARCHIVE_FORMATS.has(format as RequestedArchiveFormat)) {
+      return res.status(400).json({ error: 'Unsupported archive format. Use auto, paprika, mealie, or tandoor.' });
+    }
+
+    const stripped = data_base64.trim().replace(/^data:[^;]+;base64,/i, '');
+    const buffer = Buffer.from(stripped, 'base64');
+    if (buffer.length === 0) {
+      return res.status(400).json({ error: 'Archive data is empty or invalid base64' });
+    }
+    if (buffer.length > MAX_ARCHIVE_BYTES) {
+      return res.status(400).json({ error: 'Archive too large (max 15MB)' });
+    }
+
+    const parsed = parseRecipeArchive(
+      buffer,
+      format as RequestedArchiveFormat,
+      typeof filename === 'string' ? filename : undefined
+    );
+
+    if (parsed.recipes.length === 0) {
+      const detail = parsed.parseErrors[0]?.error;
+      return res.status(400).json({
+        error: detail ? `Could not parse archive: ${detail}` : 'No recipes found in archive',
+      });
+    }
+
+    const householdId = req.householdId!;
+    const existingResult = await pool.query(
+      'SELECT LOWER(name) AS name_lower, source_url FROM recipes WHERE household_id = $1',
+      [householdId]
+    );
+    const seenNames = new Set<string>();
+    const seenUrls = new Set<string>();
+    for (const row of existingResult.rows) {
+      if (row.name_lower) seenNames.add(String(row.name_lower).trim());
+      if (row.source_url) seenUrls.add(String(row.source_url).trim());
+    }
+
+    const report: Array<{ id?: number; name: string; status: 'imported' | 'skipped' | 'failed'; error?: string }> = [];
+    let imported = 0;
+    let skipped = 0;
+    let failed = 0;
+
+    for (const err of parsed.parseErrors) {
+      failed++;
+      report.push({ name: err.name, status: 'failed', error: err.error });
+    }
+
+    for (const recipe of parsed.recipes) {
+      const nameKey = recipe.name.trim().toLowerCase();
+      const urlKey = recipe.source_url?.trim();
+      if ((urlKey && seenUrls.has(urlKey)) || seenNames.has(nameKey)) {
+        skipped++;
+        report.push({ name: recipe.name, status: 'skipped' });
+        continue;
+      }
+
+      let savedPhotoPath: string | undefined;
+      let imageUrl: string | undefined;
+      try {
+        if (recipe.photo) {
+          const verified = detectImageType(recipe.photo.bytes);
+          if (verified) {
+            const photoFilename = `recipe-${Date.now()}-${crypto.randomBytes(16).toString('hex')}.${verified.ext}`;
+            ensureUploadsDir();
+            savedPhotoPath = path.join(UPLOADS_DIR, photoFilename);
+            fs.writeFileSync(savedPhotoPath, recipe.photo.bytes);
+            imageUrl = `/uploads/${photoFilename}`;
+          }
+        }
+
+        const recipeId = await insertRecipe(householdId, {
+          name: recipe.name,
+          description: recipe.description,
+          category: recipe.category,
+          trustedCategory: false,
+          servings: recipe.servings,
+          prep_time: recipe.prep_time,
+          cook_time: recipe.cook_time,
+          instructions: recipe.instructions,
+          calories: recipe.calories,
+          protein: recipe.protein,
+          carbs: recipe.carbs,
+          fat: recipe.fat,
+          fiber: recipe.fiber,
+          image_url: imageUrl,
+          source_url: recipe.source_url,
+          source_platform: 'web',
+          personal_notes: recipe.personal_notes,
+          dietary_tags: recipe.dietary_tags,
+          ingredients: recipe.ingredients,
+        });
+
+        seenNames.add(nameKey);
+        if (urlKey) seenUrls.add(urlKey);
+        imported++;
+        report.push({ id: recipeId, name: recipe.name, status: 'imported' });
+      } catch (err) {
+        if (savedPhotoPath) {
+          await fs.promises.unlink(savedPhotoPath).catch(() => {});
+        }
+        failed++;
+        console.error(`Archive import failed for "${recipe.name}":`, (err as Error).message);
+        report.push({ name: recipe.name, status: 'failed', error: 'Failed to save recipe' });
+      }
+    }
+
+    if (imported > 0) triggerPricePrefetch();
+    console.log(`📚 Archive import (${parsed.format}): ${imported} imported, ${skipped} skipped, ${failed} failed`);
+    res.status(200).json({
+      format: parsed.format,
+      imported,
+      skipped,
+      failed,
+      recipes: report,
+    });
+  } catch (error) {
+    if (error instanceof ImportError) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    console.error('Error importing recipe archive:', error);
+    res.status(500).json({ error: 'Failed to import recipe archive' });
+  }
 });
 
 // Update recipe

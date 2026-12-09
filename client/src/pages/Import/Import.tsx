@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { recipesApi, BulkImportResult, errorMessage } from '../../services/api';
 import ImportBar from '../../components/ImportBar/ImportBar';
 import Icon from '../../components/Icon/Icon';
+import ArchiveImportSection from './ArchiveImportSection';
 import styles from './Import.module.css';
 
 // Pull a link out of whatever an app shared. Android's share menu sends
@@ -113,6 +114,8 @@ const Import: React.FC = () => {
           </form>
         )}
       </div>
+
+      <ArchiveImportSection />
     </div>
   );
 };

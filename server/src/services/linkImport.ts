@@ -24,6 +24,8 @@ export interface RecipeInsert {
   source_url?: string;
   source_platform: Platform;
   source_author?: string;
+  personal_notes?: string;
+  dietary_tags?: string[];
   /** category is already one of the app's fixed categories: skip the (possibly AI) categorizer. */
   trustedCategory?: boolean;
   /** An ingredient's category, when given, skips categorizeIngredient. */
@@ -42,8 +44,8 @@ export async function insertRecipe(householdId: number, data: RecipeInsert): Pro
     await client.query('BEGIN');
     const recipeResult = await client.query(`
       INSERT INTO recipes (household_id, name, description, source_url, category, servings, prep_time, cook_time,
-        instructions, calories, protein, carbs, fat, fiber, image_url, source_platform, source_author)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+        instructions, calories, protein, carbs, fat, fiber, image_url, source_platform, source_author, personal_notes, dietary_tags)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
       RETURNING id
     `, [
       householdId, data.name, data.description ?? null, data.source_url ?? null, category,
@@ -51,6 +53,7 @@ export async function insertRecipe(householdId: number, data: RecipeInsert): Pro
       data.instructions ?? null, data.calories ?? null, data.protein ?? null,
       data.carbs ?? null, data.fat ?? null, data.fiber ?? null,
       data.image_url ?? null, data.source_platform, data.source_author ?? null,
+      data.personal_notes ?? null, data.dietary_tags ?? [],
     ]);
     const recipeId = recipeResult.rows[0].id;
 

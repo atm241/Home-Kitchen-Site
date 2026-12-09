@@ -1,4 +1,4 @@
-import { AxiosRequestConfig } from 'axios';
+import axios, { AxiosRequestConfig } from 'axios';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -10,7 +10,7 @@ import { scrapeRecipe } from './recipeScraper';
 import { normalizeIngredients } from './ingredientNormalizer';
 import { ParsedRecipe, RECIPE_JSON_SHAPE, RECIPE_JSON_RULES, parseRecipeResponse } from './recipeJson';
 import { reserveAiCall } from './aiQuota';
-import { completeText } from './aiProvider';
+import { completeText, visionText } from './aiProvider';
 import { ImportError } from './importError';
 
 export { ImportError };
@@ -31,6 +31,47 @@ export interface ImportedRecipe extends ParsedRecipe {
   platform: Platform;
   author?: string;
   imageUrl?: string;
+}
+
+export interface MediaWorkerFrame {
+  timestamp_sec: number;
+  image_base64: string;
+  media_type: string;
+}
+
+export interface MediaWorkerResult {
+  title?: string | null;
+  author?: string | null;
+  description?: string | null;
+  transcript?: string | null;
+  frames?: MediaWorkerFrame[];
+  thumbnail_base64?: string | null;
+}
+
+/**
+ * Call the optional self-hosted media worker (`MEDIA_WORKER_URL/extract`) to
+ * download a video with yt-dlp, transcribe its audio, and capture keyframes.
+ * Returns null if the worker is not configured or fails.
+ */
+export async function fetchFromMediaWorker(url: string): Promise<MediaWorkerResult | null> {
+  const baseUrl = (process.env.MEDIA_WORKER_URL || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) return null;
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const secret = (process.env.MEDIA_WORKER_SECRET || '').trim();
+  if (secret) headers.Authorization = `Bearer ${secret}`;
+
+  try {
+    const res = await axios.post<MediaWorkerResult>(
+      `${baseUrl}/extract`,
+      { url },
+      { headers, timeout: 120000 }
+    );
+    return res.data && typeof res.data === 'object' ? res.data : null;
+  } catch (error) {
+    console.error('Media worker extraction failed:', (error as Error).message);
+    return null;
+  }
 }
 
 // Every fetch goes through safeFetch: shared links, caption links, transcript
@@ -272,6 +313,86 @@ ${parts.join('\n\n')}
   return recipe && recipe.ingredients.length > 0 ? recipe : null;
 }
 
+async function recipeFromMediaWorker(
+  worker: MediaWorkerResult,
+  existingVideo: VideoText | undefined,
+  platform: Platform
+): Promise<ParsedRecipe | null> {
+  const title = existingVideo?.title || worker.title || undefined;
+  const author = existingVideo?.author || worker.author || undefined;
+  const caption = existingVideo?.caption || worker.description || undefined;
+  const transcript = worker.transcript || existingVideo?.transcript || undefined;
+
+  const parts = [
+    title && `Video title: ${title}`,
+    author && `Creator: ${author}`,
+    caption && `Caption / description:\n${caption}`,
+    transcript && `Spoken transcript:\n${transcript}`,
+  ].filter(Boolean);
+
+  const usableFrame = (worker.frames || []).find(
+    (f) => f && typeof f.image_base64 === 'string' && f.image_base64.trim().length > 0
+  );
+  const transcriptIsThin = !transcript || transcript.trim().length < 80;
+
+  if (parts.length === 0 && !usableFrame) return null;
+
+  const baseRules = `Return ONLY a JSON object with no other text, in exactly this shape:
+${RECIPE_JSON_SHAPE}
+
+Rules:
+- Use only ingredients the creator mentions or shows; never add ones they didn't
+- If the creator gives an ingredient without an amount, keep it with quantity null
+- Write the steps as short, clear instructions based on what the creator says or shows; skip intros, sponsor reads, and calls to like or follow
+- Give the recipe a plain, descriptive name (not clickbait or emoji)
+${RECIPE_JSON_RULES}
+- If there's no real recipe here, return exactly: null`;
+
+  let reply: string;
+  if (usableFrame && transcriptIsThin) {
+    const contextBlock = parts.length > 0 ? `\n\n<video_text>\n${parts.join('\n\n')}\n</video_text>` : '';
+    reply = await visionText({
+      tier: 'smart',
+      maxTokens: 8000,
+      imageBase64: usableFrame.image_base64.trim(),
+      mediaType: usableFrame.media_type || 'image/jpeg',
+      prompt: `Below is a keyframe and any available text from a ${platform} cooking video. Read any on-screen ingredients or instructions along with the text and turn them into a recipe as JSON.
+${baseRules}${contextBlock}`,
+    });
+  } else {
+    reply = await completeText({
+      tier: 'smart',
+      maxTokens: 8000,
+      prompt: `Below is the text and spoken transcript from a ${platform} cooking video. Turn it into a recipe as JSON.
+${baseRules}
+
+<video_text>
+${parts.join('\n\n')}
+</video_text>`,
+    });
+  }
+
+  const recipe = parseRecipeResponse(reply);
+  return recipe && recipe.ingredients.length > 0 ? recipe : null;
+}
+
+function saveBase64Image(rawBase64?: string | null): string | undefined {
+  if (!rawBase64 || typeof rawBase64 !== 'string') return undefined;
+  try {
+    const stripped = rawBase64.trim().replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+    const bytes = Buffer.from(stripped, 'base64');
+    if (bytes.length === 0 || bytes.length > 10 * 1024 * 1024) return undefined;
+    const kind = detectImageType(bytes);
+    if (!kind) return undefined;
+    const filename = `recipe-${Date.now()}-${crypto.randomBytes(16).toString('hex')}.${kind.ext}`;
+    ensureUploadsDir();
+    fs.writeFileSync(path.join(UPLOADS_DIR, filename), bytes);
+    return `/uploads/${filename}`;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Download a remote image into the uploads folder. Social thumbnails are
  * signed URLs that expire within days, so linking to them directly would
@@ -314,7 +435,10 @@ export async function normalizeSharedLink(rawUrl: string): Promise<{ url: string
 
 /** Fetch and extract the recipe for an already-normalized video link. */
 export async function importVideoRecipe(url: string, platform: Platform, householdId: number): Promise<ImportedRecipe> {
+  const hasMediaWorker = Boolean((process.env.MEDIA_WORKER_URL || '').trim());
   let video: VideoText;
+  let workerResult: MediaWorkerResult | null = null;
+
   try {
     video =
       platform === 'tiktok' ? await fetchTikTok(url)
@@ -323,15 +447,39 @@ export async function importVideoRecipe(url: string, platform: Platform, househo
   } catch (error) {
     if (error instanceof ImportError) throw error;
     console.error(`Fetching ${platform} video failed:`, (error as Error).message);
-    throw new ImportError(
-      platform === 'instagram'
-        ? "Instagram didn't let us read that post. Try pasting the caption into a manual recipe instead."
-        : `Couldn't reach that ${platform === 'tiktok' ? 'TikTok' : 'YouTube'} video. Check that it's public.`,
-      502
-    );
+
+    // Fallback (a): metadata fetch failed, try optional media worker if configured.
+    if (hasMediaWorker) {
+      workerResult = await fetchFromMediaWorker(url);
+    }
+    if (workerResult) {
+      video = {
+        title: workerResult.title || undefined,
+        author: workerResult.author || undefined,
+        caption: workerResult.description || undefined,
+        transcript: workerResult.transcript || undefined,
+      };
+    } else {
+      throw new ImportError(
+        platform === 'instagram'
+          ? "Instagram didn't let us read that post. Try pasting the caption into a manual recipe instead."
+          : `Couldn't reach that ${platform === 'tiktok' ? 'TikTok' : 'YouTube'} video. Check that it's public.`,
+        502
+      );
+    }
   }
 
-  const base = { sourceUrl: url, platform, author: video.author };
+  const resolveThumbnail = async (fallbackUrl?: string): Promise<string | undefined> => {
+    const remote = await saveRemoteImage(video.thumbnail);
+    if (remote) return remote;
+    if (workerResult) {
+      const fromWorker =
+        saveBase64Image(workerResult.thumbnail_base64) ||
+        saveBase64Image(workerResult.frames?.[0]?.image_base64);
+      if (fromWorker) return fromWorker;
+    }
+    return fallbackUrl;
+  };
 
   // 1. A linked recipe page has exact amounts, so prefer it.
   for (const link of recipeLinksIn(`${video.caption || ''}`)) {
@@ -339,10 +487,12 @@ export async function importVideoRecipe(url: string, platform: Platform, househo
       const scraped = await scrapeRecipe(link);
       if (scraped.name && (scraped.ingredients?.length ?? 0) >= 2) {
         return {
-          ...base,
+          sourceUrl: url,
+          platform,
+          author: video.author,
           ...scraped,
           ingredients: await normalizeIngredients(scraped.ingredients || []),
-          imageUrl: (await saveRemoteImage(video.thumbnail)) || scraped.image_url,
+          imageUrl: await resolveThumbnail(scraped.image_url),
         };
       }
     } catch {
@@ -352,12 +502,31 @@ export async function importVideoRecipe(url: string, platform: Platform, househo
 
   // 2. Caption plus transcript, structured by the AI model.
   await reserveAiCall(householdId, 'video');
-  const recipe = await recipeFromVideoText(video, platform);
+  let recipe = workerResult
+    ? await recipeFromMediaWorker(workerResult, video, platform)
+    : await recipeFromVideoText(video, platform);
+
+  // Fallback (b): caption/transcript had no recipe (e.g. spoken-only Reel/TikTok),
+  // ask the optional media worker for audio transcription + keyframes.
+  if (!recipe && !workerResult && hasMediaWorker) {
+    workerResult = await fetchFromMediaWorker(url);
+    if (workerResult) {
+      video.author = video.author || workerResult.author || undefined;
+      recipe = await recipeFromMediaWorker(workerResult, video, platform);
+    }
+  }
+
   if (!recipe) {
     throw new ImportError(
       "We couldn't find a recipe in that video's caption. Some creators only say it out loud or put it behind a link in their bio."
     );
   }
 
-  return { ...base, ...recipe, imageUrl: await saveRemoteImage(video.thumbnail) };
+  return {
+    sourceUrl: url,
+    platform,
+    author: video.author || workerResult?.author || undefined,
+    ...recipe,
+    imageUrl: await resolveThumbnail(),
+  };
 }
