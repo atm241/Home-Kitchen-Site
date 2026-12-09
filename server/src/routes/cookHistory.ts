@@ -5,6 +5,7 @@ import { belongsToHousehold } from '../utils/ownership';
 import { pantryMultiMatcher, PantryRow } from '../services/pantryMatch';
 import { convertQuantityForNames, normalizeUnit } from '../services/unitConversion';
 import { isLeftoverLocation, leftoverShelfDays, LeftoverLocation } from '../services/storageLocation';
+import { emitHouseholdSync } from '../services/householdEvents';
 
 const router = express.Router();
 const MAX_SERVINGS = 1000;
@@ -256,6 +257,8 @@ router.post('/', async (req: Request, res: Response) => {
     }
 
     await client.query('COMMIT');
+    if (deductedCount > 0) emitHouseholdSync(req.householdId!, 'pantry', req.userId);
+    if (leftoverRow) emitHouseholdSync(req.householdId!, 'leftovers', req.userId);
     res.status(201).json({ ...result.rows[0], deducted_count: deductedCount, leftover: leftoverRow });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

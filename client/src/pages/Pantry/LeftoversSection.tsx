@@ -19,13 +19,15 @@ const expiryLabel = (leftover: LeftoverItem): { text: string; tone: 'bad' | 'war
 
 interface Props {
   onError: (message: string) => void;
+  /** Changing it loads the leftovers again (another phone changed them). */
+  refreshKey?: number;
 }
 
 /**
  * Cooked food waiting to be eaten, in servings. With nothing saved it shrinks
  * to a single "Log leftovers" link so an empty pantry stays uncluttered.
  */
-const LeftoversSection: React.FC<Props> = ({ onError }) => {
+const LeftoversSection: React.FC<Props> = ({ onError, refreshKey = 0 }) => {
   const [leftovers, setLeftovers] = useState<LeftoverItem[]>([]);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
@@ -36,7 +38,7 @@ const LeftoversSection: React.FC<Props> = ({ onError }) => {
     pantryApi.getLeftovers()
       .then((response) => setLeftovers(response.data))
       .catch((error) => console.error('Error loading leftovers:', error));
-  }, []);
+  }, [refreshKey]);
 
   const runUpdate = async (leftover: LeftoverItem, change: Parameters<typeof pantryApi.updateLeftover>[1], failMessage: string) => {
     setBusyId(leftover.id);

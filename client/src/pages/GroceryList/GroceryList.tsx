@@ -11,6 +11,15 @@ import { getWeekStartDate, getWeekEndDate, formatDate, parseDate } from '../../u
 import Icon from '../../components/Icon/Icon';
 import LogReceiptDialog from '../../components/LogReceipt/LogReceiptDialog';
 import { flushPending, isNetworkError, pendingCount, queueCheck, withPending } from '../../utils/groceryQueue';
+import {
+  flushPendingAdds,
+  isPendingItem,
+  listPendingAdds,
+  pendingAddCount,
+  queueGroceryAdd,
+  removePendingAdd,
+} from '../../utils/offlineMutations';
+import { useHouseholdSync } from '../../hooks/useHouseholdSync';
 import styles from './GroceryList.module.css';
 
 const UNITS = ['unit', 'cup', 'tablespoon', 'teaspoon', 'ounce', 'pound', 'gram', 'kilogram', 'liter', 'milliliter'];
@@ -26,6 +35,8 @@ interface ListRow {
   qty: string;
   items: GroceryItem[];
   is_purchased: boolean;
+  /** Added with no signal and not on the server yet; can't be checked off until it is. */
+  pending: boolean;
 }
 
 // A heading on the list and the rows under it (a category, or a store aisle).
@@ -83,6 +94,7 @@ const groupByCategory = (items: GroceryItem[]) => {
         qty: combineQty(group),
         items: group,
         is_purchased: group.every((i) => i.is_purchased),
+        pending: group.some(isPendingItem),
       };
     });
   }
@@ -123,9 +135,10 @@ const GroceryList: React.FC = () => {
   const currentWeekStartDate = getWeekStartDate();
   const [manualItem, setManualItem] = useState({ name: '', quantity: '1', unit: 'unit' });
 
-  // Check-offs saved on this phone that haven't reached the server, and
-  // whether the last attempt to reach it failed.
+  // Check-offs and adds saved on this phone that haven't reached the server,
+  // and whether the last attempt to reach it failed.
   const [unsent, setUnsent] = useState(pendingCount);
+  const [unsentAdds, setUnsentAdds] = useState(pendingAddCount);
   const [offline, setOffline] = useState(() => !navigator.onLine);
   // Bumped by every change made here. A refresh that started before one is
   // thrown away, so it can't briefly undo a tap with what the server had then.
@@ -141,7 +154,8 @@ const GroceryList: React.FC = () => {
       if (!quiet) setLoading(true);
       const response = await groceryApi.getList(weekStartDate);
       if (quiet && editVersion.current !== startedAt) return;
-      setGroceryItems(withPending(response.data));
+      // Items added with no signal stay on the list until the server has them.
+      setGroceryItems([...withPending(response.data), ...listPendingAdds(weekStartDate)]);
     } catch (error) {
       if (!quiet) console.error('Error loading grocery list:', error);
     } finally {
@@ -149,17 +163,32 @@ const GroceryList: React.FC = () => {
     }
   }, [weekStartDate]);
 
-  // Sends any saved check-offs, then picks up what others changed.
+  // Sends any saved adds and check-offs, then picks up what others changed.
   const sync = useCallback(async () => {
-    const result = await flushPending(groceryApi.markPurchased);
+    const added = await flushPendingAdds(groceryApi.addManual);
+    // Adds go first; if they couldn't reach the server, neither will check-offs.
+    const checked = added.offline ? null : await flushPending(groceryApi.markPurchased);
+    setUnsentAdds(pendingAddCount());
     setUnsent(pendingCount());
-    setOffline(result.offline || !navigator.onLine);
-    if (result.dropped > 0) {
-      setNotification({ type: 'error', message: 'Someone removed an item you checked off' });
+    setOffline(added.offline || !!checked?.offline || !navigator.onLine);
+    const dropped = added.dropped > 0
+      ? `${added.dropped === 1 ? 'An item' : `${added.dropped} items`} added offline couldn't be saved`
+      : checked && checked.dropped > 0 ? 'Someone removed an item you checked off' : null;
+    if (dropped) {
+      setNotification({ type: 'error', message: dropped });
       setTimeout(() => setNotification(null), 4000);
     }
+    // Stand-ins were just swapped for real items; a refresh that started
+    // before that would briefly drop them.
+    if (added.sent > 0) touched();
     await loadGroceryList(true);
   }, [loadGroceryList]);
+
+  // Another phone in the household changed the list: show it now rather than
+  // at the next poll.
+  useHouseholdSync(['grocery'], () => {
+    void loadGroceryList(true);
+  });
 
   const loadPlannedMealCount = useCallback(async () => {
     setPlannedMealCount(null);
@@ -178,7 +207,7 @@ const GroceryList: React.FC = () => {
   useEffect(() => {
     // Check-offs left on the phone from last time go as soon as the list is up.
     loadGroceryList().then(() => {
-      if (pendingCount() > 0) sync();
+      if (pendingCount() > 0 || pendingAddCount() > 0) sync();
     });
     loadPlannedMealCount();
   }, [loadGroceryList, loadPlannedMealCount, sync]);
@@ -303,29 +332,48 @@ const GroceryList: React.FC = () => {
   };
 
   const offlineMessage = (error: unknown, fallback: string) =>
-    isNetworkError(error) ? 'No signal. Adding and removing items needs a connection.' : fallback;
+    isNetworkError(error) ? 'No signal. Removing items needs a connection.' : fallback;
 
   const handleAddManualItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualItem.name.trim()) return;
 
+    const data = {
+      ingredient_name: manualItem.name.trim(),
+      quantity: parseFloat(manualItem.quantity) || 1,
+      unit: manualItem.unit,
+      week_start_date: weekStartDate,
+    };
     try {
-      const response = await groceryApi.addManual({
-        ingredient_name: manualItem.name.trim(),
-        quantity: parseFloat(manualItem.quantity) || 1,
-        unit: manualItem.unit,
-        week_start_date: weekStartDate,
-      });
+      const response = await groceryApi.addManual(data);
       touched();
       setGroceryItems((items) => [...items, response.data]);
       setManualItem({ name: '', quantity: '1', unit: 'unit' });
     } catch (error) {
+      if (isNetworkError(error)) {
+        // No signal: keep it on the phone, show it now, send it later.
+        const placeholder = queueGroceryAdd(data);
+        touched();
+        setGroceryItems((items) => [...items, placeholder]);
+        setUnsentAdds(pendingAddCount());
+        setOffline(true);
+        setManualItem({ name: '', quantity: '1', unit: 'unit' });
+        return;
+      }
       console.error('Error adding manual item:', error);
-      showNotification('error', offlineMessage(error, 'Failed to add item'));
+      showNotification('error', 'Failed to add item');
     }
   };
 
   const handleDeleteItem = async (id: number) => {
+    if (isPendingItem({ id })) {
+      // Never reached the server, so there's nothing to delete there.
+      removePendingAdd(id);
+      touched();
+      setUnsentAdds(pendingAddCount());
+      setGroceryItems((items) => items.filter((item) => item.id !== id));
+      return;
+    }
     try {
       await groceryApi.delete(id);
       touched();
@@ -338,6 +386,7 @@ const GroceryList: React.FC = () => {
 
   // A row can stand for several list lines; update the ones that differ.
   const handleToggleRow = (row: ListRow) => {
+    if (row.pending) return;
     const next = !row.is_purchased;
     row.items.filter((i) => i.is_purchased !== next).forEach((i) => handleTogglePurchased(i.id, next));
   };
@@ -439,14 +488,20 @@ const GroceryList: React.FC = () => {
     return <div className={styles.loading}>Loading grocery list…</div>;
   }
 
-  const syncBanner = (unsent > 0 || offline) && (
+  const waiting = [
+    unsent > 0 && `${unsent} check-off${unsent === 1 ? '' : 's'}`,
+    unsentAdds > 0 && `${unsentAdds} new item${unsentAdds === 1 ? '' : 's'}`,
+  ].filter(Boolean);
+  const waitingTotal = unsent + unsentAdds;
+  const syncBanner = (waitingTotal > 0 || offline) && (
     <div className={styles.syncBanner} role="status">
       <Icon name="refresh" size={15} />
-      {unsent > 0
-        ? `${unsent} check-off${unsent === 1 ? '' : 's'} saved on this phone. ${unsent === 1 ? 'It' : 'They'}'ll sync when you have signal.`
+      {waitingTotal > 0
+        ? `${waiting.join(' and ')} saved on this phone. ${waitingTotal === 1 ? 'It' : 'They'}'ll sync when you have signal.`
         : 'No connection. This is the last copy of the list this phone saw.'}
     </div>
   );
+  const pendingBadge = <span className={styles.pendingBadge} title="Added with no signal. It'll sync when you have signal.">Pending sync</span>;
 
   const rows = Object.values(groupedItems).flat();
   const total = rows.length;
@@ -487,12 +542,14 @@ const GroceryList: React.FC = () => {
                     className={`${styles.shoppingItem} ${row.is_purchased ? styles.checked : ''}`}
                     onClick={() => handleToggleRow(row)}
                     aria-pressed={row.is_purchased}
+                    disabled={row.pending}
                     title={row.detail || undefined}
                   >
                     <span className={styles.checkCircle}>
                       {row.is_purchased && <Icon name="check" size={16} strokeWidth={3} />}
                     </span>
                     <span className={styles.shoppingItemName}>{row.name}</span>
+                    {row.pending && pendingBadge}
                     {row.qty && <span className={styles.shoppingItemQty}>{row.qty}</span>}
                   </button>
                 ))}
@@ -725,14 +782,16 @@ const GroceryList: React.FC = () => {
                           onClick={() => handleToggleRow(row)}
                           aria-pressed={row.is_purchased}
                           aria-label={`${row.is_purchased ? 'Uncheck' : 'Check off'} ${row.name}`}
+                          disabled={row.pending}
                         >
                           {row.is_purchased && <Icon name="check" size={14} strokeWidth={3} />}
                         </button>
                         <div className={styles.itemMain}>
                           <div className={styles.itemName} title={row.detail || undefined}>{row.name}</div>
-                          {(row.qty || store?.price != null || aisle) && (
+                          {(row.qty || store?.price != null || aisle || row.pending) && (
                             <div className={styles.itemMeta}>
                               {row.qty && <span>{row.qty}</span>}
+                              {row.pending && pendingBadge}
                               {store?.price != null && (fromReceipt ? (
                                 <span
                                   className={styles.receiptPrice}

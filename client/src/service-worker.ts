@@ -37,9 +37,17 @@ registerRoute(
 // household member list have no business sitting on disk. /auth/me is the one
 // exception, because reopening the app with no signal needs it to stay signed
 // in; the whole cache is wiped on logout and on a 401 (apiCache.ts).
+//
+// The live sync stream (/api/events) never ends, so it can't be cached, and
+// push settings describe this device's current subscription: a stale copy
+// would show alerts as on when they're off.
 const isUncachedApi = (pathname: string) =>
   pathname.startsWith('/api/account/') ||
   pathname === '/api/account' ||
+  pathname === '/api/events' ||
+  pathname.startsWith('/api/events/') ||
+  pathname === '/api/push' ||
+  pathname.startsWith('/api/push/') ||
   (pathname.startsWith('/api/auth/') && pathname !== '/api/auth/me');
 
 registerRoute(
@@ -67,4 +75,52 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
+});
+
+// Web push: reminders (food about to expire) and household alerts. The server
+// sends JSON { title, body, url?, tag? }; anything else still shows something.
+interface PushPayload {
+  title?: string;
+  body?: string;
+  url?: string;
+  tag?: string;
+}
+
+self.addEventListener('push', (event) => {
+  let payload: PushPayload;
+  try {
+    payload = event.data?.json() ?? {};
+  } catch {
+    payload = { body: event.data?.text() };
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title || 'Simmer', {
+      body: payload.body || '',
+      icon: '/logo192.png',
+      badge: '/logo192.png',
+      tag: payload.tag,
+      data: { url: payload.url || '/' },
+    })
+  );
+});
+
+// Tapping a notification brings Simmer forward on the page it points to,
+// reusing an open window when there is one.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = new URL((event.notification.data as { url?: string } | null)?.url || '/', self.location.origin);
+  // Only ever open pages of this app.
+  const url = target.origin === self.location.origin ? target.href : self.location.origin + '/';
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const open = windows.find((client) => new URL(client.url).origin === self.location.origin);
+      if (open) {
+        const focused = await open.focus();
+        if (focused.url !== url) await focused.navigate(url).catch(() => null);
+        return;
+      }
+      await self.clients.openWindow(url);
+    })()
+  );
 });

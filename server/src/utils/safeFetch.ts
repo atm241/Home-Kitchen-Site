@@ -79,7 +79,7 @@ export function isBlockedIp(ip: string): boolean {
   );
 }
 
-function isBlockedHostname(host: string): boolean {
+export function isBlockedHostname(host: string): boolean {
   return host === 'localhost' || /\.(localhost|local|internal)$/.test(host);
 }
 
@@ -125,7 +125,7 @@ export async function assertSafeUrl(rawUrl: string): Promise<SafeTarget> {
 // Connect only to the addresses we just validated. Resolving again at connect
 // time would let a DNS-rebinding server answer "public" to the check and
 // "127.0.0.1" to the socket.
-function pinnedLookup(addresses: dns.LookupAddress[]): net.LookupFunction {
+export function pinnedLookup(addresses: dns.LookupAddress[]): net.LookupFunction {
   return (_hostname, options, callback) => {
     if (options.all) return (callback as any)(null, addresses);
     const match = addresses.find(a => !options.family || a.family === options.family) || addresses[0];

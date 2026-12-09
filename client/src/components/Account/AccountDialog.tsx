@@ -4,6 +4,7 @@ import { accountApi, authApi, errorMessage, setToken } from '../../services/api'
 import { useAuth } from '../../context/AuthContext';
 import Icon from '../Icon/Icon';
 import layout from '../Layout/Layout.module.css';
+import PushAlertsSection from './PushAlertsSection';
 import styles from './AccountDialog.module.css';
 
 // Signing out other devices, downloading your data, deleting your account.
@@ -72,6 +73,8 @@ const AccountDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     <div className={layout.modal} onClick={onClose}>
       <div className={layout.modalContent} onClick={(e) => e.stopPropagation()}>
         <h2>Your data &amp; devices</h2>
+
+        <PushAlertsSection />
 
         <section className={styles.section}>
           <h3>Signed-in devices</h3>

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'rea
 import { pantryApi, ingredientsApi, groceryApi, UseItUpResult } from '../../services/api';
 import { PantryItem, Ingredient, StorageLocation } from '../../types';
 import { getWeekStartDate } from '../../utils/dateUtils';
+import { useHouseholdSync } from '../../hooks/useHouseholdSync';
 import Icon from '../../components/Icon/Icon';
 import { STORAGE_LABEL } from '../../components/StorageBadge/StorageBadge';
 import { EMPTY_DRAFT, STORAGE_LOCATIONS, draftFromBarcode, isLowStock, storageLocationOf } from './pantryUtils';
@@ -43,6 +44,8 @@ const Pantry: React.FC = () => {
   // so they can be cleared if the page unmounts.
   const removalTimers = useRef(new Map<number, { item: PantryItem; timeoutId: ReturnType<typeof setTimeout> }>());
   const notificationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Bumped to make the leftovers section load again.
+  const [leftoversVersion, setLeftoversVersion] = useState(0);
 
   useEffect(() => {
     loadPantry();
@@ -91,7 +94,8 @@ const Pantry: React.FC = () => {
   const loadPantry = async () => {
     try {
       const response = await pantryApi.getAll();
-      setPantryItems(response.data);
+      // Items waiting out their Undo window stay hidden through a refresh.
+      setPantryItems(response.data.filter((p) => !removalTimers.current.has(p.id)));
       setLoadError(false);
     } catch (error) {
       console.error('Error loading pantry:', error);
@@ -100,6 +104,16 @@ const Pantry: React.FC = () => {
       setLoading(false);
     }
   };
+
+  // Someone else in the household changed the pantry or leftovers.
+  useHouseholdSync(['pantry', 'leftovers'], (topic) => {
+    if (topic === 'leftovers') {
+      setLeftoversVersion((v) => v + 1);
+      return;
+    }
+    loadPantry();
+    loadUseItUp();
+  });
 
   const loadIngredients = async () => {
     try {
@@ -299,7 +313,7 @@ const Pantry: React.FC = () => {
         </section>
       )}
 
-      <LeftoversSection onError={showError} />
+      <LeftoversSection onError={showError} refreshKey={leftoversVersion} />
 
       {showAddForm && (
         <PantryAddForm

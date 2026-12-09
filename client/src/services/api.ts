@@ -765,3 +765,34 @@ export const storesApi = {
   saveAisleOrder: (storeName: string, aisleOrder: string[]) =>
     api.put<AisleOrder>('/stores/aisle-order', { store_name: storeName, aisle_order: aisleOrder }),
 };
+
+// Live household sync. EventSource can't send an Authorization header, so the
+// stream is opened with a short-lived one-time ticket fetched here first.
+export type SyncTopic = 'grocery' | 'pantry' | 'meals' | 'leftovers';
+
+export const eventsApi = {
+  ticket: () => api.post<{ ticket: string }>('/events/ticket'),
+};
+
+// Web push: expiring-food reminders and household alerts.
+export interface PushConfig {
+  configured: boolean;
+  publicKey: string | null;
+  subscribed: boolean;
+  notifyHour: number;
+  timezone: string;
+}
+
+export const pushApi = {
+  config: () => api.get<PushConfig>('/push/config'),
+  subscribe: (data: {
+    subscription: { endpoint: string; keys: { p256dh: string; auth: string } };
+    notifyHour?: number;
+    timezone?: string;
+  }) => api.post<{ subscribed: boolean; notifyHour: number; timezone: string }>('/push/subscribe', data),
+  updatePreferences: (data: { notifyHour?: number; timezone?: string; enabled?: boolean }) =>
+    api.patch<{ notifyHour: number; timezone: string; enabled: boolean }>('/push/preferences', data),
+  unsubscribe: (endpoint?: string) =>
+    api.delete<{ subscribed: boolean }>('/push/subscribe', endpoint ? { data: { endpoint } } : undefined),
+  sendTest: () => api.post<{ sent: number }>('/push/test'),
+};

@@ -2,6 +2,7 @@ import express, { Request, Response } from 'express';
 import pool, { releaseClient } from '../config/database';
 import { receiptSpend } from './budget';
 import { syncPlanGroceryList } from '../services/planGrocery';
+import { emitHouseholdSync } from '../services/householdEvents';
 import {
   PlannerGoals, PlanMeal, Slot, SLOTS,
   loadContext, generatePlan, alternatives, summarize, recipeCard, addDays, weekStart, sortMeals, withReasons, PlannerContext,
@@ -278,6 +279,8 @@ router.post('/commit', async (req: Request, res: Response) => {
     }
 
     await client.query('COMMIT');
+    if (meals.length > 0) emitHouseholdSync(householdId, 'meals', req.userId);
+    if (groceryAdded > 0) emitHouseholdSync(householdId, 'grocery', req.userId);
     res.status(201).json({ created: meals.length, grocery_added: groceryAdded, week_start_date: listWeek });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

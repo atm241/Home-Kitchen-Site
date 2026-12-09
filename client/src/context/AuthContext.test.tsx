@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider, useAuth } from './AuthContext';
 import { getToken, setToken } from '../services/api';
 import { queueCheck, pendingCount } from '../utils/groceryQueue';
+import { queueGroceryAdd, pendingAddCount } from '../utils/offlineMutations';
 
 const mocks = vi.hoisted(() => ({ me: vi.fn() }));
 
@@ -33,9 +34,10 @@ describe('logout', () => {
     vi.unstubAllGlobals();
   });
 
-  it('forgets the token, unsent check-offs and the offline API cache', async () => {
+  it('forgets the token, unsent check-offs and adds, and the offline API cache', async () => {
     setToken('token');
     queueCheck(7, true);
+    queueGroceryAdd({ ingredient_name: 'Milk', quantity: 1, unit: 'unit', week_start_date: '2026-12-06' });
     render(<AuthProvider><Probe /></AuthProvider>);
     await waitFor(() => expect(screen.getByText('Alex')).toBeInTheDocument());
 
@@ -44,6 +46,7 @@ describe('logout', () => {
     expect(screen.getByText('signed out')).toBeInTheDocument();
     expect(getToken()).toBeNull();
     expect(pendingCount()).toBe(0);
+    expect(pendingAddCount()).toBe(0);
     expect(deleteCache).toHaveBeenCalledWith('api-fallback');
   });
 

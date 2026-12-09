@@ -13,6 +13,7 @@ import { pantryMultiMatcher, PantryRow } from '../services/pantryMatch';
 import { convertQuantityForNames } from '../services/unitConversion';
 import { inferStorageLocation } from '../services/storageLocation';
 import { syncPlanGroceryList } from '../services/planGrocery';
+import { syncOnSuccess } from '../services/householdEvents';
 
 // Each row also carries display_name, a tidy name for the list ("c. heavy
 // cream" -> "Heavy cream"). ingredient_name stays the recipe's full line.
@@ -22,6 +23,10 @@ const withDisplayName = <T extends { ingredient_name: string }>(row: T) => ({
 });
 
 const router = express.Router();
+
+// Every change here updates the list on the household's other phones;
+// stocking the pantry from it updates their pantry too.
+router.use(syncOnSuccess((req) => req.path === '/add-to-pantry' ? ['grocery', 'pantry'] : 'grocery'));
 
 // Get grocery list for a specific week
 router.get('/', async (req: Request, res: Response) => {
