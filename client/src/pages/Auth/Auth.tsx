@@ -16,9 +16,23 @@ const Auth: React.FC = () => {
   const [signupCode, setSignupCode] = useState('');
   // Whether this server wants a sign-up code to start a new household.
   const [codeRequired, setCodeRequired] = useState(false);
+  const [deploymentMode, setDeploymentMode] = useState<'self_hosted' | 'cloud'>('self_hosted');
+  const [cloudPriceLabel, setCloudPriceLabel] = useState<string | undefined>(undefined);
 
   useEffect(() => {
-    authApi.config().then((r) => setCodeRequired(r.data.signupCodeRequired)).catch(() => {});
+    let cancelled = false;
+    authApi
+      .config()
+      .then((r) => {
+        if (cancelled) return;
+        setCodeRequired(r.data.signupCodeRequired);
+        if (r.data.deploymentMode) setDeploymentMode(r.data.deploymentMode);
+        if (r.data.cloudPriceLabel) setCloudPriceLabel(r.data.cloudPriceLabel);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -163,6 +177,12 @@ const Auth: React.FC = () => {
               />
               <span className={styles.hint}>Ask whoever runs this server. Joining someone's household? Tick the box above and use their invite code instead.</span>
             </div>
+          )}
+
+          {mode === 'signup' && deploymentMode === 'cloud' && !joiningHousehold && (
+            <p className={styles.cloudNote}>
+              Hosted by Simmer · 14-day free trial, then {cloudPriceLabel || '$6/month'} per household · Zero ads · Export &amp; self-host anytime.
+            </p>
           )}
 
           <button type="submit" className={styles.submitButton} disabled={submitting}>

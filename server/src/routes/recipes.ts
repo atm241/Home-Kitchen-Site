@@ -1,10 +1,7 @@
 import express, { Request, Response } from 'express';
-import path from 'path';
-import fs from 'fs';
-import crypto from 'crypto';
 import pool, { releaseClient } from '../config/database';
 import { belongsToHousehold } from '../utils/ownership';
-import { UPLOADS_DIR, ensureUploadsDir } from '../config/uploads';
+import { saveUploadedImage, deleteUploadedImage, isManagedUploadUrl } from '../services/storageAdapter';
 import { importFromLink, ImportError, insertRecipe } from '../services/linkImport';
 import { getPantryCoverage } from '../services/savedRecipeRecommender';
 import { categorizeIngredient } from '../services/ingredientCategorizer';
@@ -35,12 +32,11 @@ const ALLOWED_IMAGE_TYPES: Record<string, string> = {
 // Another recipe can share the same file (a shared link imported into a
 // second household), so only delete it once nothing points at it.
 async function deleteUploadIfUnused(imageUrl: string | null | undefined): Promise<void> {
-  if (!imageUrl || !imageUrl.startsWith('/uploads/')) return;
+  if (!imageUrl || !isManagedUploadUrl(imageUrl)) return;
   try {
     const inUse = await pool.query('SELECT 1 FROM recipes WHERE image_url = $1 LIMIT 1', [imageUrl]);
     if (inUse.rows.length > 0) return;
-    // basename() keeps a stored path from pointing outside the uploads folder.
-    await fs.promises.unlink(path.join(UPLOADS_DIR, path.basename(imageUrl))).catch(() => {});
+    await deleteUploadedImage(imageUrl);
   } catch (error) {
     console.error('Error cleaning up unused upload:', error);
   }
@@ -76,11 +72,9 @@ router.post('/upload-image', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Invalid or unsupported image file' });
     }
 
-    const filename = `recipe-${Date.now()}-${crypto.randomBytes(16).toString('hex')}.${kind.ext}`;
-    ensureUploadsDir();
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), buffer);
+    const url = await saveUploadedImage(buffer, kind.ext, kind.mediaType);
 
-    res.status(201).json({ url: `/uploads/${filename}` });
+    res.status(201).json({ url });
   } catch (error) {
     console.error('Error uploading recipe image:', error);
     res.status(500).json({ error: 'Failed to upload image' });
@@ -393,17 +387,12 @@ router.post('/import-archive', async (req: Request, res: Response) => {
         continue;
       }
 
-      let savedPhotoPath: string | undefined;
       let imageUrl: string | undefined;
       try {
         if (recipe.photo) {
           const verified = detectImageType(recipe.photo.bytes);
           if (verified) {
-            const photoFilename = `recipe-${Date.now()}-${crypto.randomBytes(16).toString('hex')}.${verified.ext}`;
-            ensureUploadsDir();
-            savedPhotoPath = path.join(UPLOADS_DIR, photoFilename);
-            fs.writeFileSync(savedPhotoPath, recipe.photo.bytes);
-            imageUrl = `/uploads/${photoFilename}`;
+            imageUrl = await saveUploadedImage(recipe.photo.bytes, verified.ext, verified.mediaType);
           }
         }
 
@@ -434,8 +423,8 @@ router.post('/import-archive', async (req: Request, res: Response) => {
         imported++;
         report.push({ id: recipeId, name: recipe.name, status: 'imported' });
       } catch (err) {
-        if (savedPhotoPath) {
-          await fs.promises.unlink(savedPhotoPath).catch(() => {});
+        if (imageUrl) {
+          await deleteUploadedImage(imageUrl).catch(() => {});
         }
         failed++;
         console.error(`Archive import failed for "${recipe.name}":`, (err as Error).message);

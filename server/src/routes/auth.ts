@@ -4,12 +4,17 @@ import {
   hashPassword, comparePassword, signToken, generateInviteCode, signupCodeRequired, signupCodeMatches,
 } from '../utils/auth';
 import { requireAuth } from '../middleware/auth';
+import { getDeploymentMode, isCloudMode, cloudPriceLabel, cloudTrialDays } from '../config/deployment';
 
 const router = express.Router();
 
 // What the sign-up form needs to know before anyone is logged in.
 router.get('/config', (_req: Request, res: Response) => {
-  res.json({ signupCodeRequired: signupCodeRequired() });
+  res.json({
+    signupCodeRequired: signupCodeRequired(),
+    deploymentMode: getDeploymentMode(),
+    cloudPriceLabel: isCloudMode() ? cloudPriceLabel() : undefined,
+  });
 });
 
 // Invalidates every login token the user has, then returns a fresh one for
@@ -69,6 +74,14 @@ router.post('/signup', async (req: Request, res: Response) => {
         [householdName || `${name}'s Household`, generateInviteCode()]
       );
       householdId = household.rows[0].id;
+
+      if (isCloudMode()) {
+        await client.query(
+          `INSERT INTO household_subscriptions (household_id, plan, status, trial_ends_at)
+           VALUES ($1, 'trial', 'trialing', CURRENT_TIMESTAMP + ($2 * INTERVAL '1 day'))`,
+          [householdId, cloudTrialDays()]
+        );
+      }
     }
 
     const passwordHash = await hashPassword(password);

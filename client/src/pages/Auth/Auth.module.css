@@ -168,3 +168,14 @@
   background-color: var(--ink);
   color: #FFFFFF;
 }
+
+.cloudNote {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background-color: var(--sage-soft);
+  color: var(--olive-deep);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: center;
+}

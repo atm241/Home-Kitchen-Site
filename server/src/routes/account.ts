@@ -1,10 +1,8 @@
 // Your data, on your terms: download everything, or delete your account.
 import express, { Request, Response } from 'express';
-import fs from 'fs';
-import path from 'path';
 import pool, { releaseClient } from '../config/database';
-import { UPLOADS_DIR } from '../config/uploads';
 import { comparePassword } from '../utils/auth';
+import { deleteUploadedImage, isManagedUploadUrl } from '../services/storageAdapter';
 
 const router = express.Router();
 
@@ -108,9 +106,11 @@ router.delete('/', async (req: Request, res: Response) => {
     let photos: string[] = [];
     if (lastMember) {
       photos = (await client.query(
-        "SELECT image_url FROM recipes WHERE household_id = $1 AND image_url LIKE '/uploads/%'",
+        'SELECT image_url FROM recipes WHERE household_id = $1 AND image_url IS NOT NULL',
         [req.householdId]
-      )).rows.map((r) => r.image_url);
+      )).rows
+        .map((r) => r.image_url as string)
+        .filter((url) => isManagedUploadUrl(url));
       // Everything the household owns cascades from this row.
       await client.query('DELETE FROM households WHERE id = $1', [req.householdId]);
     } else {
@@ -118,10 +118,12 @@ router.delete('/', async (req: Request, res: Response) => {
     }
     await client.query('COMMIT');
 
-    // Uploaded recipe photos aren't in the database. basename() keeps a
-    // stored path from pointing anywhere outside the uploads folder.
+    // Uploaded recipe photos live outside Postgres (local disk or S3/R2).
     for (const url of photos) {
-      fs.promises.unlink(path.join(UPLOADS_DIR, path.basename(url))).catch(() => {});
+      const stillUsed = await pool.query('SELECT 1 FROM recipes WHERE image_url = $1 LIMIT 1', [url]);
+      if (stillUsed.rows.length === 0) {
+        deleteUploadedImage(url).catch(() => {});
+      }
     }
     res.json({ deleted: lastMember ? 'household' : 'account' });
   } catch (error) {

@@ -82,8 +82,14 @@ export interface SignupInput {
   signupCode?: string;
 }
 
+export interface AuthConfig {
+  signupCodeRequired: boolean;
+  deploymentMode?: 'self_hosted' | 'cloud';
+  cloudPriceLabel?: string;
+}
+
 export const authApi = {
-  config: () => api.get<{ signupCodeRequired: boolean }>('/auth/config'),
+  config: () => api.get<AuthConfig>('/auth/config'),
   signup: (data: SignupInput) =>
     api.post<{ token: string; user: AuthUser }>('/auth/signup', data),
   login: (data: { email: string; password: string }) =>
@@ -814,4 +820,38 @@ export const pushApi = {
   unsubscribe: (endpoint?: string) =>
     api.delete<{ subscribed: boolean }>('/push/subscribe', endpoint ? { data: { endpoint } } : undefined),
   sendTest: () => api.post<{ sent: number }>('/push/test'),
+};
+
+// Simmer Cloud billing & AI quotas (active only when deployment_mode === 'cloud').
+export interface BillingSubscription {
+  plan: 'trial' | 'cloud' | 'free' | 'past_due' | 'canceled';
+  status: string;
+  active: boolean;
+  trial_ends_at: string | null;
+  days_left_in_trial: number | null;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+}
+
+export interface AiQuotaStat {
+  used: number;
+  limit: number;
+}
+
+export interface BillingStatus {
+  deployment_mode: 'self_hosted' | 'cloud';
+  billing_configured: boolean;
+  price_label: string;
+  subscription: BillingSubscription;
+  ai_limits: {
+    video: AiQuotaStat;
+    photo: AiQuotaStat;
+    receipt: AiQuotaStat;
+  };
+}
+
+export const billingApi = {
+  status: () => api.get<BillingStatus>('/billing/status'),
+  createCheckout: () => api.post<{ url: string }>('/billing/checkout'),
+  createPortal: () => api.post<{ url: string }>('/billing/portal'),
 };

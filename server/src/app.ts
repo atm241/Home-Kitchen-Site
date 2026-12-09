@@ -22,6 +22,7 @@ import storeRoutes from './routes/stores';
 import accountRoutes from './routes/account';
 import eventsRoutes from './routes/events';
 import pushRoutes from './routes/push';
+import billingRoutes, { stripeWebhookHandler } from './routes/billing';
 
 export interface AppOptions {
   /**
@@ -72,6 +73,10 @@ export function createApp({ rateLimits = true }: AppOptions = {}): Express {
     legacyHeaders: false,
     message: { error: 'Too many requests. Please slow down.' },
   });
+  // Stripe webhooks need the untouched raw JSON bytes for HMAC verification,
+  // so mount this route BEFORE express.json().
+  app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), stripeWebhookHandler);
+
   // Large limit so base64 photos (recipe images, receipts) and 15MB recipe
   // migration archives fit in JSON bodies.
   app.use(express.json({ limit: '25mb' }));
@@ -99,6 +104,7 @@ export function createApp({ rateLimits = true }: AppOptions = {}): Express {
   app.use('/api/planner', requireAuth, plannerRoutes);
   app.use('/api/stores', requireAuth, storeRoutes);
   app.use('/api/account', requireAuth, accountRoutes);
+  app.use('/api/billing', requireAuth, billingRoutes);
   app.use('/api/push', requireAuth, pushRoutes);
   // Auth is per-route here: GET /api/events uses a one-time ticket so JWTs never appear in URLs.
   app.use('/api/events', eventsRoutes);

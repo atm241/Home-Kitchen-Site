@@ -1,11 +1,8 @@
 import axios, { AxiosRequestConfig } from 'axios';
-import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import * as cheerio from 'cheerio';
-import { UPLOADS_DIR, ensureUploadsDir } from '../config/uploads';
 import { safeFetch } from '../utils/safeFetch';
 import { detectImageType } from '../utils/imageMagic';
+import { saveUploadedImage } from './storageAdapter';
 import { scrapeRecipe } from './recipeScraper';
 import { normalizeIngredients } from './ingredientNormalizer';
 import { ParsedRecipe, RECIPE_JSON_SHAPE, RECIPE_JSON_RULES, parseRecipeResponse } from './recipeJson';
@@ -376,7 +373,7 @@ ${parts.join('\n\n')}
   return recipe && recipe.ingredients.length > 0 ? recipe : null;
 }
 
-function saveBase64Image(rawBase64?: string | null): string | undefined {
+async function saveBase64Image(rawBase64?: string | null): Promise<string | undefined> {
   if (!rawBase64 || typeof rawBase64 !== 'string') return undefined;
   try {
     const stripped = rawBase64.trim().replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
@@ -384,17 +381,14 @@ function saveBase64Image(rawBase64?: string | null): string | undefined {
     if (bytes.length === 0 || bytes.length > 10 * 1024 * 1024) return undefined;
     const kind = detectImageType(bytes);
     if (!kind) return undefined;
-    const filename = `recipe-${Date.now()}-${crypto.randomBytes(16).toString('hex')}.${kind.ext}`;
-    ensureUploadsDir();
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), bytes);
-    return `/uploads/${filename}`;
+    return await saveUploadedImage(bytes, kind.ext, kind.mediaType);
   } catch {
     return undefined;
   }
 }
 
 /**
- * Download a remote image into the uploads folder. Social thumbnails are
+ * Download a remote image into configured upload storage. Social thumbnails are
  * signed URLs that expire within days, so linking to them directly would
  * leave the cookbook full of broken images.
  */
@@ -406,10 +400,7 @@ export async function saveRemoteImage(url?: string): Promise<string | undefined>
     const bytes = Buffer.from(res.data);
     const kind = detectImageType(bytes);
     if (!kind) return undefined;
-    const filename = `recipe-${Date.now()}-${crypto.randomBytes(16).toString('hex')}.${kind.ext}`;
-    ensureUploadsDir();
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), bytes);
-    return `/uploads/${filename}`;
+    return await saveUploadedImage(bytes, kind.ext, kind.mediaType);
   } catch {
     return undefined;
   }
@@ -474,8 +465,8 @@ export async function importVideoRecipe(url: string, platform: Platform, househo
     if (remote) return remote;
     if (workerResult) {
       const fromWorker =
-        saveBase64Image(workerResult.thumbnail_base64) ||
-        saveBase64Image(workerResult.frames?.[0]?.image_base64);
+        (await saveBase64Image(workerResult.thumbnail_base64)) ||
+        (await saveBase64Image(workerResult.frames?.[0]?.image_base64));
       if (fromWorker) return fromWorker;
     }
     return fallbackUrl;

@@ -11,10 +11,23 @@
 // A local Ollama model costs nothing per call, so with AI_PROVIDER=ollama a
 // kind is uncapped unless its AI_DAILY_LIMIT_* is set explicitly.
 import pool, { releaseClient } from '../config/database';
+import { isCloudMode } from '../config/deployment';
 import { ImportError } from './importError';
 import { getAiProviderName } from './aiProvider';
+import { getHouseholdSubscriptionStatus } from './stripeService';
 
 export type AiKind = 'video' | 'photo' | 'receipt';
+
+export interface AiUsageKindSummary {
+  used: number;
+  limit: number;
+}
+
+export interface AiUsageSummary {
+  video: AiUsageKindSummary;
+  photo: AiUsageKindSummary;
+  receipt: AiUsageKindSummary;
+}
 
 // First key of the two-part advisory lock; the household id is the second.
 const AI_QUOTA_LOCK = 7311;
@@ -46,6 +59,29 @@ export function isUncapped(kind: AiKind): boolean {
   return getAiProviderName() === 'ollama' && limitOverride(kind) === null;
 }
 
+/** Rolling 24-hour AI usage counts and daily limits per kind for a household. */
+export async function getAiUsageSummary(householdId: number): Promise<AiUsageSummary> {
+  const result = await pool.query(
+    `SELECT kind, COUNT(*)::int AS used
+     FROM ai_usage
+     WHERE household_id = $1
+       AND created_at > CURRENT_TIMESTAMP - INTERVAL '24 hours'
+     GROUP BY kind`,
+    [householdId]
+  );
+
+  const counts: Record<string, number> = {};
+  for (const row of result.rows) {
+    counts[row.kind] = Number(row.used) || 0;
+  }
+
+  return {
+    video: { used: counts.video || 0, limit: dailyLimit('video') },
+    photo: { used: counts.photo || 0, limit: dailyLimit('photo') },
+    receipt: { used: counts.receipt || 0, limit: dailyLimit('receipt') },
+  };
+}
+
 /**
  * Count one call against the household's daily limit, or throw a 429
  * ImportError if the limit is reached. Call it right before the paid API
@@ -53,6 +89,15 @@ export function isUncapped(kind: AiKind): boolean {
  * capped too.
  */
 export async function reserveAiCall(householdId: number, kind: AiKind): Promise<void> {
+  if (isCloudMode()) {
+    const sub = await getHouseholdSubscriptionStatus(householdId);
+    if (!sub.active) {
+      throw new ImportError(
+        'Your Simmer Cloud trial has ended. Subscribe in Account → Hosting & Plan to keep using AI imports, or export your data anytime to self-host for free.',
+        402
+      );
+    }
+  }
   if (isUncapped(kind)) return;
   const limit = dailyLimit(kind);
   const client = await pool.connect();

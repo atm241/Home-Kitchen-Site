@@ -17,12 +17,18 @@ describe('sign-up code', () => {
   });
 
   it('is only needed to start a new household', async () => {
-    expect((await request(app).get('/api/auth/config')).body).toEqual({ signupCodeRequired: false });
+    expect((await request(app).get('/api/auth/config')).body).toEqual({
+      signupCodeRequired: false,
+      deploymentMode: 'self_hosted',
+    });
     const owner = await signUp(); // before the code is set
     const invite = (await owner.api.get('/api/auth/me')).body.household.inviteCode;
 
     process.env.SIGNUP_CODE = 'Basil-Thyme';
-    expect((await request(app).get('/api/auth/config')).body).toEqual({ signupCodeRequired: true });
+    expect((await request(app).get('/api/auth/config')).body).toEqual({
+      signupCodeRequired: true,
+      deploymentMode: 'self_hosted',
+    });
 
     const base = { password: PASSWORD, name: 'New Cook' };
     const noCode = await request(app).post('/api/auth/signup').send({ ...base, email: uniqueEmail() });

@@ -303,6 +303,19 @@ CREATE TABLE IF NOT EXISTS push_sent_log (
   UNIQUE(subscription_id, kind, ref_key, sent_on)
 );
 
+-- Simmer Cloud billing (mirrors migrations/021_cloud_billing.sql)
+CREATE TABLE IF NOT EXISTS household_subscriptions (
+  household_id INTEGER PRIMARY KEY REFERENCES households(id) ON DELETE CASCADE,
+  plan VARCHAR(32) NOT NULL DEFAULT 'trial' CHECK (plan IN ('trial', 'cloud', 'free', 'past_due', 'canceled')),
+  status VARCHAR(32) NOT NULL DEFAULT 'trialing',
+  stripe_customer_id VARCHAR(255) UNIQUE,
+  stripe_subscription_id VARCHAR(255) UNIQUE,
+  trial_ends_at TIMESTAMP WITH TIME ZONE,
+  current_period_end TIMESTAMP WITH TIME ZONE,
+  cancel_at_period_end BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Cached AI-generated ingredient combo suggestions (per pantry signature)
 CREATE TABLE IF NOT EXISTS cached_ingredient_combos (
     id SERIAL PRIMARY KEY,

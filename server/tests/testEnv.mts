@@ -38,6 +38,18 @@ export const testEnv: Record<string, string> = {
   AI_DAILY_LIMIT_RECEIPT: '',
   MEDIA_WORKER_URL: '',
   MEDIA_WORKER_SECRET: '',
+  DEPLOYMENT_MODE: 'self_hosted',
+  CLOUD_PRICE_LABEL: '',
+  CLOUD_TRIAL_DAYS: '',
+  STRIPE_SECRET_KEY: '',
+  STRIPE_PRICE_ID: '',
+  STRIPE_WEBHOOK_SECRET: '',
+  S3_BUCKET: '',
+  S3_ENDPOINT: '',
+  S3_REGION: '',
+  S3_ACCESS_KEY_ID: '',
+  S3_SECRET_ACCESS_KEY: '',
+  S3_PUBLIC_URL: '',
 };
 
 /** Refuses anything but a database whose name ends in _test. */
