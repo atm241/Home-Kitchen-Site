@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Pantry from './Pantry';
+import { getWeekStartDate } from '../../utils/dateUtils';
 
 const mocks = vi.hoisted(() => ({
   getAll: vi.fn(),
@@ -13,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   suggestedExpiry: vi.fn(),
   ingredients: vi.fn(),
   recommendations: vi.fn(),
+  parseReceipt: vi.fn(),
+  reconcileReceipt: vi.fn(),
 }));
 
 vi.mock('../../services/api', () => ({
@@ -24,6 +27,8 @@ vi.mock('../../services/api', () => ({
     suggestedExpiry: mocks.suggestedExpiry,
     getLeftovers: mocks.getLeftovers,
     updateLeftover: mocks.updateLeftover,
+    parseReceipt: mocks.parseReceipt,
+    reconcileReceipt: mocks.reconcileReceipt,
   },
   ingredientsApi: { getAll: mocks.ingredients },
   recommendationsApi: { get: mocks.recommendations },
@@ -209,5 +214,90 @@ describe('pantry page', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Move Chili to Freezer' }));
     await waitFor(() => expect(mocks.updateLeftover).toHaveBeenCalledWith(40, { storage_location: 'freezer' }));
     expect(await screen.findByRole('button', { name: 'Move Chili to Fridge' })).toBeInTheDocument();
+  });
+
+  it('saves a scanned receipt in one request: stock, prices, total and list check-offs', async () => {
+    mocks.parseReceipt.mockResolvedValue({
+      data: {
+        items: [
+          { ingredient_id: 20, name: 'Milk', quantity: 1, unit: 'gallon', category: 'Dairy', expiration_date: '2026-12-15', price: 3.29, package_size: '1 gal' },
+          { ingredient_id: 21, name: 'Rice', quantity: 1, unit: 'bag', category: 'Grains & Pasta', expiration_date: null, price: null },
+        ],
+        total: 12.5,
+        store: 'Costco',
+        purchased_on: '2026-12-06',
+      },
+    });
+    mocks.reconcileReceipt.mockResolvedValue({
+      data: { receipt_id: 7, stocked_count: 2, priced_count: 2, checked_off_count: 1 },
+    });
+    renderPantry();
+    await screen.findByText('Rice');
+    fireEvent.click(screen.getByRole('button', { name: 'Receipt' }));
+    const photo = new File(['receipt'], 'receipt.jpg', { type: 'image/jpeg' });
+    fireEvent.change(screen.getByLabelText('Receipt photo'), { target: { files: [photo] } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Extract Items from Receipt' }));
+
+    // The scan's price and a storage spot picked from the category.
+    expect(await screen.findByLabelText('Price of Milk')).toHaveValue(3.29);
+    expect(screen.getByLabelText('Where Milk goes')).toHaveValue('fridge');
+    expect(screen.getByLabelText('Where Rice goes')).toHaveValue('pantry');
+    expect(screen.getByLabelText(/check off matching items/)).toBeChecked();
+
+    fireEvent.change(screen.getByLabelText('Price of Rice'), { target: { value: '8.99' } });
+    fireEvent.change(screen.getByLabelText('Where Milk goes'), { target: { value: 'freezer' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add 2 Items to Pantry' }));
+
+    await waitFor(() => expect(mocks.reconcileReceipt).toHaveBeenCalledTimes(1));
+    expect(mocks.reconcileReceipt).toHaveBeenCalledWith({
+      store_name: 'Costco',
+      purchased_on: '2026-12-06',
+      total: 12.5,
+      week_start_date: getWeekStartDate(),
+      items: [
+        expect.objectContaining({
+          ingredient_id: 20, name: 'Milk', storage_location: 'freezer', price: 3.29, package_size: '1 gal',
+          // Frozen: the fridge expiry from the scan no longer applies.
+          expiration_date: null, stock_pantry: true,
+        }),
+        expect.objectContaining({ ingredient_id: 21, name: 'Rice', storage_location: 'pantry', price: 8.99, stock_pantry: true }),
+      ],
+    });
+    expect(mocks.add).not.toHaveBeenCalled();
+    expect(await screen.findByText(
+      'Stocked 2 items, logged 2 prices, checked off 1 grocery item, counted $12.50 toward your budget'
+    )).toBeInTheDocument();
+    // The pantry and the use-soon strip both refresh.
+    await waitFor(() => expect(mocks.getAll).toHaveBeenCalledTimes(2));
+    expect(mocks.useItUp).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves the total and the grocery list alone when those boxes are unchecked', async () => {
+    mocks.parseReceipt.mockResolvedValue({
+      data: {
+        items: [{ ingredient_id: 20, name: 'Milk', quantity: 1, unit: 'gallon', category: 'Dairy', expiration_date: null }],
+        total: 3.29, store: null, purchased_on: null,
+      },
+    });
+    mocks.reconcileReceipt.mockResolvedValue({
+      data: { receipt_id: null, stocked_count: 1, priced_count: 0, checked_off_count: 0 },
+    });
+    renderPantry();
+    await screen.findByText('Rice');
+    fireEvent.click(screen.getByRole('button', { name: 'Receipt' }));
+    fireEvent.change(screen.getByLabelText('Receipt photo'), { target: { files: [new File(['r'], 'r.png', { type: 'image/png' })] } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Extract Items from Receipt' }));
+    await screen.findByLabelText('Price of Milk');
+    fireEvent.click(screen.getByLabelText('Count toward my grocery budget'));
+    fireEvent.click(screen.getByLabelText(/check off matching items/));
+    fireEvent.click(screen.getByRole('button', { name: 'Add 1 Item to Pantry' }));
+
+    await waitFor(() => expect(mocks.reconcileReceipt).toHaveBeenCalledWith(expect.objectContaining({
+      total: null,
+      week_start_date: null,
+      store_name: null,
+      items: [expect.objectContaining({ price: null })],
+    })));
+    expect(await screen.findByText('Stocked 1 item')).toBeInTheDocument();
   });
 });

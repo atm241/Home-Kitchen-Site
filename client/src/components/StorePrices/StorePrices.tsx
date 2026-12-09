@@ -134,6 +134,8 @@ const StorePrices: React.FC<Props> = ({ weekStartDate, listKey, budgetRemaining,
 
   const priced = estimate?.items.filter((i) => i.price !== null).length ?? 0;
   const unpriced = (estimate?.items.length ?? 0) - priced;
+  // Items the store had no price for, filled in from what the household paid before.
+  const fromReceipts = estimate?.items.filter((i) => i.price !== null && i.source === 'receipt').length ?? 0;
   const afterBudget = estimate && budgetRemaining !== null ? budgetRemaining - estimate.total : null;
 
   return (
@@ -148,6 +150,11 @@ const StorePrices: React.FC<Props> = ({ weekStartDate, listKey, budgetRemaining,
           {afterBudget !== null && (
             <span className={styles.detail}>
               {afterBudget >= 0 ? ` · leaves ${money(afterBudget)} in budget` : ` · ${money(-afterBudget)} over budget`}
+            </span>
+          )}
+          {fromReceipts > 0 && (
+            <span className={styles.detail} title="Prices you paid before, from scanned receipts">
+              {' '}· {fromReceipts} from your receipts
             </span>
           )}
           {unpriced > 0 && <span className={styles.detail}> · {unpriced} item{unpriced === 1 ? '' : 's'} not found</span>}

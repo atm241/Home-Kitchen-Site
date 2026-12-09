@@ -240,6 +240,37 @@ CREATE TABLE IF NOT EXISTS leftovers (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- What the household actually paid, per receipt line (mirrors migrations/019_price_ledger_and_aisles.sql).
+-- kroger_price_cache.aisle is added by that migration, since the cache table itself is created by 012.
+CREATE TABLE IF NOT EXISTS ingredient_price_history (
+    id SERIAL PRIMARY KEY,
+    household_id INTEGER NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+    ingredient_id INTEGER REFERENCES ingredients(id) ON DELETE SET NULL,
+    ingredient_name VARCHAR(255) NOT NULL,
+    ingredient_key VARCHAR(255) NOT NULL,
+    store_name VARCHAR(100) NOT NULL,
+    price DECIMAL(10, 2) NOT NULL CHECK (price >= 0),
+    quantity DECIMAL(10, 2),
+    unit VARCHAR(50),
+    unit_price DECIMAL(10, 4),
+    package_size VARCHAR(100),
+    observed_on DATE NOT NULL DEFAULT CURRENT_DATE,
+    receipt_id INTEGER REFERENCES grocery_receipts(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_price_history_household_key
+    ON ingredient_price_history(household_id, ingredient_key, observed_on DESC);
+
+-- The household's own walking order for a store's aisles
+CREATE TABLE IF NOT EXISTS store_aisle_orders (
+    id SERIAL PRIMARY KEY,
+    household_id INTEGER NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+    store_name VARCHAR(100) NOT NULL,
+    aisle_order TEXT[] NOT NULL DEFAULT '{}',
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(household_id, store_name)
+);
+
 -- Cached AI-generated ingredient combo suggestions (per pantry signature)
 CREATE TABLE IF NOT EXISTS cached_ingredient_combos (
     id SERIAL PRIMARY KEY,

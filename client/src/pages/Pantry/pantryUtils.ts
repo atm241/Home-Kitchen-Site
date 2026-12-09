@@ -12,6 +12,27 @@ export const STORAGE_LOCATIONS: StorageLocation[] = ['fridge', 'freezer', 'pantr
 export const storageLocationOf = (item: Pick<PantryItem, 'storage_location' | 'is_frozen'>): StorageLocation | null =>
   item.storage_location ?? (item.is_frozen ? 'freezer' : null);
 
+// Shelf-stable produce that doesn't belong in the fridge.
+const COUNTER_PRODUCE = /\b(potato|onion|garlic|shallot|banana|avocado|tomato|squash|pumpkin|yam)/i;
+
+/**
+ * Where a freshly bought item most likely goes, for the receipt review
+ * screen's default. "Frozen ..." lines go to the freezer; perishables to the
+ * fridge; everything else to the pantry.
+ */
+export const defaultStorageFor = (category: string | null | undefined, name = ''): StorageLocation => {
+  if (/\bfrozen\b/i.test(name) || /frozen/i.test(category || '')) return 'freezer';
+  switch (category) {
+    case 'Dairy':
+    case 'Proteins':
+      return 'fridge';
+    case 'Produce':
+      return COUNTER_PRODUCE.test(name) ? 'pantry' : 'fridge';
+    default:
+      return 'pantry';
+  }
+};
+
 /**
  * Whether adding stock should start a separate lot instead of topping up an
  * existing one: the ingredient is already on hand, but nowhere with the same

@@ -14,7 +14,7 @@ router.get('/export', async (req: Request, res: Response) => {
   const h = req.householdId;
   try {
     const q = async (sql: string) => (await pool.query(sql, [h])).rows;
-    const [household, members, recipes, ingredients, meals, pantry, grocery, cooked, receipts, plan, events, weekly, monthly, leftovers] = await Promise.all([
+    const [household, members, recipes, ingredients, meals, pantry, grocery, cooked, receipts, plan, events, weekly, monthly, leftovers, priceHistory, aisleOrders] = await Promise.all([
       q('SELECT name, kroger_store_name AS store_name, kroger_location_id AS store_location_id, created_at FROM households WHERE id = $1'),
       q('SELECT name, email, created_at FROM users WHERE household_id = $1 ORDER BY id'),
       q(`SELECT id, name, description, source_url, source_platform, source_author, category, servings,
@@ -47,6 +47,10 @@ router.get('/export', async (req: Request, res: Response) => {
                 l.expiration_date, l.notes, l.created_at
          FROM leftovers l LEFT JOIN recipes r ON r.id = l.recipe_id AND r.household_id = l.household_id
          WHERE l.household_id = $1 ORDER BY l.cooked_on, l.id`),
+      q(`SELECT ingredient_name, store_name, price, quantity, unit, unit_price, package_size,
+                to_char(observed_on, 'YYYY-MM-DD') AS observed_on
+         FROM ingredient_price_history WHERE household_id = $1 ORDER BY observed_on, id`),
+      q('SELECT store_name, aisle_order, updated_at FROM store_aisle_orders WHERE household_id = $1 ORDER BY store_name'),
     ]);
 
     const byRecipe = new Map<number, unknown[]>();
@@ -71,6 +75,8 @@ router.get('/export', async (req: Request, res: Response) => {
       calendar_events: events,
       weekly_budgets: weekly,
       monthly_budgets: monthly,
+      price_history: priceHistory,
+      store_aisle_orders: aisleOrders,
     });
   } catch (error) {
     console.error('Error exporting data:', error);

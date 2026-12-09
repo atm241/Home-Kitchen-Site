@@ -1374,3 +1374,81 @@
   gap: 6px;
   margin-left: auto;
 }
+
+/* Receipt review: store/date, and per-item price and storage */
+.receiptMetaFields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.receiptMetaField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.receiptMetaField input {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-weight: 400;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--surface);
+  outline: none;
+  min-height: 36px;
+}
+
+.receiptMetaField input:focus {
+  border-color: var(--olive);
+}
+
+.parsedItemControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.parsedItemPrice {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.parsedItemPrice input {
+  width: 72px;
+  padding: 4px 6px;
+  border: 1.5px solid #C0C0C0;
+  border-radius: 5px;
+  font-size: 13px;
+  color: var(--ink);
+  outline: none;
+}
+
+.parsedItemPrice input:focus,
+.parsedItemStorage:focus {
+  border-color: var(--olive);
+}
+
+.parsedItemStorage {
+  padding: 4px 6px;
+  border: 1.5px solid #C0C0C0;
+  border-radius: 5px;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--surface);
+  outline: none;
+}
+
+.parsedItemControls .parsedItemExpiryRow {
+  margin-top: 0;
+}

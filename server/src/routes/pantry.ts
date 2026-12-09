@@ -1,5 +1,4 @@
 import express, { Request, Response } from 'express';
-import Anthropic from '@anthropic-ai/sdk';
 import type { PoolClient } from 'pg';
 import pool, { releaseClient } from '../config/database';
 import { belongsToHousehold } from '../utils/ownership';
@@ -7,15 +6,15 @@ import { categorizeIngredient } from '../services/ingredientCategorizer';
 import { lookupBarcode } from '../services/barcodeService';
 import { getExpirationDate } from '../services/shelfLife';
 import { reserveAiCall } from '../services/aiQuota';
-import { ImportError } from '../services/videoRecipeImporter';
-import { pantryMultiMatcher, PantryRow } from '../services/pantryMatch';
+import { ImportError } from '../services/importError';
+import { visionText } from '../services/aiProvider';
+import { PriceObservation, recordPriceObservations } from '../services/priceLedger';
+import { pantryKey, pantryMultiMatcher, PantryRow } from '../services/pantryMatch';
 import { convertQuantity, convertQuantityForNames, normalizeUnit } from '../services/unitConversion';
 import {
   inferStorageLocation, isLeftoverLocation, isStorageLocation, leftoverShelfDays, StorageLocation,
 } from '../services/storageLocation';
 import { daysBetween, intInRange, isDate, isOptionalDate, shiftDate, thawLeadDays } from '../utils/validate';
-
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
 const router = express.Router();
 const MAX_QUANTITY = 99999;
@@ -23,6 +22,8 @@ const MAX_REMINDER_RANGE_DAYS = 120;
 const MAX_LOT_NOTE = 120;
 const MAX_SERVINGS = 1000;
 const MAX_NOTES = 2000;
+const MAX_RECEIPT_ITEMS = 200;
+const MAX_PRICE = 100000;
 
 interface FrozenStock extends PantryRow {
   id: number;
@@ -625,22 +626,14 @@ router.post('/parse-receipt', async (req: Request, res: Response) => {
       'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
 
     await reserveAiCall(req.householdId!, 'receipt');
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-5-5',
-      max_tokens: 2048,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'image',
-              source: { type: 'base64', media_type: safeMediaType, data: image },
-            },
-            {
-              type: 'text',
-              text: `Analyze this grocery receipt. Extract the purchased grocery items and the receipt's final total.
+    const reply = await visionText({
+      tier: 'fast',
+      maxTokens: 4096,
+      imageBase64: image,
+      mediaType: safeMediaType,
+      prompt: `Analyze this grocery receipt. Extract the purchased grocery items, what each line cost, and the receipt's final total.
 Return ONLY JSON with no other text:
-{"store": "Smith's", "date": "2026-11-03", "total": 84.12, "items": [{"name": "milk", "quantity": 1, "unit": "gallon"}, {"name": "eggs", "quantity": 12, "unit": "count"}]}
+{"store": "Smith's", "date": "2026-11-03", "total": 84.12, "items": [{"name": "milk", "quantity": 1, "unit": "gallon", "price": 3.49, "package_size": "1 gal"}, {"name": "eggs", "quantity": 12, "unit": "count", "price": 4.29, "package_size": "12 ct"}]}
 
 Rules:
 - total: the final amount paid (after tax and discounts) as a number, or null if you can't read it
@@ -648,31 +641,25 @@ Rules:
 - name: lowercase, human-readable (e.g. "chicken breast" not "BNLS SKNLS CHKN")
 - quantity: a number, default 1 if unclear
 - unit: best guess (lb, oz, count, bag, box, gallon, unit, etc.)
+- price: what that line cost in total after any item discount, as a number, or null if you can't read it
+- package_size: the size printed on the line ("16 oz", "5 lb bag"), or null
 - Skip non-food items, tax lines, totals, and subtotals in items
 - If this is not a receipt, return {"store": null, "date": null, "total": null, "items": []}`,
-            },
-          ],
-        },
-      ],
     });
 
-    const content = message.content[0];
-    if (content.type !== 'text') {
-      return res.status(500).json({ error: 'Unexpected AI response' });
-    }
-
-    let rawItems: { name: string; quantity: number; unit: string }[] = [];
+    type RawItem = { name?: unknown; quantity?: unknown; unit?: unknown; price?: unknown; package_size?: unknown };
+    let rawItems: RawItem[] = [];
     let total: number | null = null;
     let store: string | null = null;
     let purchasedOn: string | null = null;
     try {
-      const jsonMatch = content.text.match(/\{[\s\S]*\}|\[[\s\S]*\]/);
+      const jsonMatch = reply.match(/\{[\s\S]*\}|\[[\s\S]*\]/);
       const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : [];
       if (Array.isArray(parsed)) {
         rawItems = parsed;
       } else if (parsed && typeof parsed === 'object') {
         rawItems = Array.isArray(parsed.items) ? parsed.items : [];
-        total = typeof parsed.total === 'number' && parsed.total >= 0 ? Math.round(parsed.total * 100) / 100 : null;
+        total = typeof parsed.total === 'number' && parsed.total >= 0 ? round2(parsed.total) : null;
         store = typeof parsed.store === 'string' && parsed.store.trim() ? parsed.store.trim().slice(0, 100) : null;
         purchasedOn = isDate(parsed.date) ? parsed.date : null;
       }
@@ -683,33 +670,44 @@ Rules:
     const results = [];
     for (const item of rawItems.slice(0, 100)) {
       if (!item || typeof item.name !== 'string' || !item.name.trim()) continue;
-      item.name = item.name.trim().slice(0, 255);
-      const category = await categorizeIngredient(item.name);
+      const name = item.name.trim().slice(0, 255);
+      const category = await categorizeIngredient(name);
 
       let ingResult = await pool.query(
         'SELECT id FROM ingredients WHERE LOWER(name) = LOWER($1) AND household_id = $2',
-        [item.name, req.householdId]
+        [name, req.householdId]
       );
       let ingredientId: number;
       if (ingResult.rows.length > 0) {
         ingredientId = ingResult.rows[0].id;
       } else {
         const newIng = await pool.query(
-          'INSERT INTO ingredients (household_id, name, category) VALUES ($1, $2, $3) RETURNING id',
-          [req.householdId, item.name, category]
+          `INSERT INTO ingredients (household_id, name, category) VALUES ($1, $2, $3)
+           ON CONFLICT (household_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+          [req.householdId, name, category]
         );
         ingredientId = newIng.rows[0].id;
       }
 
-      const expiration_date = await getExpirationDate(item.name, category);
+      const expiration_date = await getExpirationDate(name, category);
+      const quantity = typeof item.quantity === 'number' && item.quantity > 0 && item.quantity <= MAX_QUANTITY
+        ? item.quantity
+        : 1;
+      const price = typeof item.price === 'number' && Number.isFinite(item.price) && item.price >= 0 && item.price <= MAX_PRICE
+        ? round2(item.price)
+        : null;
 
       results.push({
         ingredient_id: ingredientId,
-        name: item.name,
-        quantity: item.quantity || 1,
-        unit: item.unit || 'unit',
+        name,
+        quantity,
+        unit: typeof item.unit === 'string' && item.unit.trim() ? item.unit.trim().slice(0, 50) : 'unit',
         category,
         expiration_date,
+        price,
+        package_size: typeof item.package_size === 'string' && item.package_size.trim()
+          ? item.package_size.trim().slice(0, 100)
+          : null,
       });
     }
 
@@ -720,6 +718,183 @@ Rules:
     }
     console.error('Error parsing receipt:', error);
     res.status(500).json({ error: 'Failed to parse receipt' });
+  }
+});
+
+/** A non-negative amount up to max, null when not given, NaN when invalid. */
+function optionalAmount(value: unknown, max: number): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const n = typeof value === 'boolean' ? NaN : Number(value);
+  return Number.isFinite(n) && n >= 0 && n <= max ? n : NaN;
+}
+
+interface ReceiptLine {
+  ingredientId: number | null;
+  name: string;
+  category: string | null;
+  fields: PantryFields;
+  expirationGiven: boolean;
+  price: number | null;
+  packageSize: string | null;
+  stock: boolean;
+}
+
+// Everything a scanned receipt means, in one step: the total counts against
+// the budget, each line is stocked into the pantry (merged into a matching
+// lot), priced lines go into the household's price ledger, and matching
+// items on the week's grocery list get checked off. All or nothing.
+router.post('/reconcile-receipt', async (req: Request, res: Response) => {
+  const body = req.body ?? {};
+  const errors: string[] = [];
+
+  const storeName = typeof body.store_name === 'string' ? body.store_name.trim().slice(0, 100) || null : null;
+  if (body.store_name != null && typeof body.store_name !== 'string') errors.push('store_name must be text');
+  if (!isOptionalDate(body.purchased_on)) errors.push('purchased_on must be YYYY-MM-DD');
+  const purchasedOn: string | null = body.purchased_on || null;
+  if (body.week_start_date != null && body.week_start_date !== '' && !isDate(body.week_start_date)) {
+    errors.push('week_start_date must be YYYY-MM-DD');
+  }
+  const week: string | null = isDate(body.week_start_date) ? body.week_start_date : null;
+  const total = optionalAmount(body.total, MAX_PRICE);
+  if (Number.isNaN(total)) errors.push(`total must be between 0 and ${MAX_PRICE}`);
+
+  const lines: ReceiptLine[] = [];
+  if (!Array.isArray(body.items) || body.items.length > MAX_RECEIPT_ITEMS) {
+    errors.push(`items must be a list of at most ${MAX_RECEIPT_ITEMS} entries`);
+  } else {
+    body.items.forEach((raw: unknown, i: number) => {
+      const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+      const at = `items[${i}]`;
+      const name = typeof item.name === 'string' ? item.name.trim() : '';
+      if (!name || name.length > 255) errors.push(`${at}.name is required (at most 255 characters)`);
+      const ingredientGiven = item.ingredient_id !== undefined && item.ingredient_id !== null;
+      const ingredientId = ingredientGiven ? intInRange(item.ingredient_id, 1, 2147483647) : null;
+      if (ingredientGiven && ingredientId === null) errors.push(`${at}.ingredient_id must be an ingredient id`);
+      const fields = parsePantryFields({
+        quantity: item.quantity,
+        unit: item.unit,
+        expiration_date: item.expiration_date,
+        storage_location: item.storage_location,
+      });
+      errors.push(...fields.errors.map((e) => `${at}.${e}`));
+      const price = optionalAmount(item.price, MAX_PRICE);
+      if (Number.isNaN(price)) errors.push(`${at}.price must be between 0 and ${MAX_PRICE}`);
+      if (item.stock_pantry !== undefined && typeof item.stock_pantry !== 'boolean') {
+        errors.push(`${at}.stock_pantry must be true or false`);
+      }
+      lines.push({
+        ingredientId,
+        name,
+        category: typeof item.category === 'string' && item.category.trim() ? item.category.trim().slice(0, 100) : null,
+        fields,
+        expirationGiven: item.expiration_date !== undefined,
+        price,
+        packageSize: typeof item.package_size === 'string' ? item.package_size.trim().slice(0, 100) || null : null,
+        stock: item.stock_pantry !== false,
+      });
+    });
+  }
+  if (errors.length) return res.status(400).json({ error: errors.slice(0, 10).join('; ') });
+
+  // Lookups that may call out (categorizing, shelf life) happen before the
+  // transaction, so it isn't held open while they run.
+  for (const line of lines) {
+    if (!line.ingredientId) line.category ??= await categorizeIngredient(line.name);
+    if (line.stock && !line.expirationGiven && line.fields.storageLocation !== 'freezer') {
+      line.fields.expirationDate = await getExpirationDate(line.name, line.category);
+    }
+  }
+
+  const householdId = req.householdId!;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    let receiptId: number | null = null;
+    if (total !== null) {
+      receiptId = (await client.query(
+        `INSERT INTO grocery_receipts (household_id, total, store_name, purchased_on)
+         VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE)) RETURNING id`,
+        [householdId, round2(total), storeName, purchasedOn]
+      )).rows[0].id;
+    }
+
+    let stockedCount = 0;
+    const bought = { ids: new Set<number>(), keys: new Set<string>() };
+    const observations: PriceObservation[] = [];
+    for (const line of lines) {
+      // The id the client sent, if it's still this household's; else by name.
+      let ingredient = line.ingredientId === null ? undefined : (await client.query(
+        'SELECT id, name, category FROM ingredients WHERE id = $1 AND household_id = $2',
+        [line.ingredientId, householdId]
+      )).rows[0];
+      ingredient ??= (await client.query(
+        'SELECT id, name, category FROM ingredients WHERE LOWER(name) = LOWER($1) AND household_id = $2 ORDER BY id LIMIT 1',
+        [line.name, householdId]
+      )).rows[0];
+      ingredient ??= (await client.query(
+        `INSERT INTO ingredients (household_id, name, category) VALUES ($1, $2, $3)
+         ON CONFLICT (household_id, name) DO UPDATE SET name = EXCLUDED.name
+         RETURNING id, name, category`,
+        [householdId, line.name, line.category ?? 'Other']
+      )).rows[0];
+
+      bought.ids.add(ingredient.id);
+      bought.keys.add(pantryKey(line.name));
+      bought.keys.add(pantryKey(ingredient.name));
+
+      if (line.stock) {
+        await addOrMergeLot(client, householdId, ingredient, line.fields);
+        stockedCount++;
+      }
+      if (line.price !== null) {
+        observations.push({
+          ingredient_id: ingredient.id,
+          name: line.name,
+          store_name: storeName || 'Receipt',
+          price: line.price,
+          quantity: line.fields.quantity,
+          unit: line.fields.unit,
+          package_size: line.packageSize,
+          observed_on: purchasedOn,
+          receipt_id: receiptId,
+        });
+      }
+    }
+    const pricedCount = await recordPriceObservations(client, householdId, observations);
+
+    let checkedOffCount = 0;
+    if (week) {
+      const open = await client.query(
+        `SELECT gl.id, gl.ingredient_id, i.name
+         FROM grocery_list gl JOIN ingredients i ON i.id = gl.ingredient_id
+         WHERE gl.household_id = $1 AND gl.week_start_date = $2 AND NOT COALESCE(gl.is_purchased, false)`,
+        [householdId, week]
+      );
+      const ids = open.rows
+        .filter((row) => bought.ids.has(row.ingredient_id) || bought.keys.has(pantryKey(row.name)))
+        .map((row) => row.id);
+      if (ids.length) {
+        checkedOffCount = (await client.query(
+          'UPDATE grocery_list SET is_purchased = true WHERE id = ANY($1::int[]) AND household_id = $2',
+          [ids, householdId]
+        )).rowCount ?? 0;
+      }
+    }
+
+    await client.query('COMMIT');
+    res.status(201).json({
+      receipt_id: receiptId,
+      stocked_count: stockedCount,
+      priced_count: pricedCount,
+      checked_off_count: checkedOffCount,
+    });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Error reconciling receipt:', error);
+    res.status(500).json({ error: 'Failed to save receipt' });
+  } finally {
+    await releaseClient(client);
   }
 });
 

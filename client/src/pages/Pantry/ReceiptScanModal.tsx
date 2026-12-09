@@ -1,27 +1,68 @@
 import React, { useState } from 'react';
-import { errorMessage, errorStatus, pantryApi, receiptsApi, ParsedReceiptItem } from '../../services/api';
+import {
+  errorMessage,
+  errorStatus,
+  pantryApi,
+  ParsedReceiptItem,
+  ReconcileReceiptInput,
+  ReconcileReceiptResult,
+} from '../../services/api';
+import { StorageLocation } from '../../types';
+import { getWeekStartDate } from '../../utils/dateUtils';
+import { STORAGE_LABEL } from '../../components/StorageBadge/StorageBadge';
+import { STORAGE_LOCATIONS, defaultStorageFor } from './pantryUtils';
 import styles from './Pantry.module.css';
 
 interface Props {
   onClose: () => void;
-  /** Items went into the pantry; the message says how many (and any logged total). */
+  /** The receipt went in; the message sums up what it changed. */
   onAdded: (message: string) => void;
   onError: (message: string) => void;
 }
 
+/** A parsed line as it's being reviewed: where it goes and its price as typed. */
+interface ReviewItem extends ParsedReceiptItem {
+  storage_location: StorageLocation;
+  priceText: string;
+}
+
+const toReviewItem = (item: ParsedReceiptItem): ReviewItem => ({
+  ...item,
+  storage_location: defaultStorageFor(item.category, item.name),
+  priceText: item.price != null ? item.price.toFixed(2) : '',
+});
+
+const parseMoney = (text: string): number | null => {
+  const n = parseFloat(text);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** "Stocked 8 items, logged 6 prices, checked off 5 grocery items" — zero counts left out. */
+const reconcileSummary = (result: ReconcileReceiptResult, loggedTotal: number | null): string => {
+  const parts = [`Stocked ${plural(result.stocked_count, 'item')}`];
+  if (result.priced_count > 0) parts.push(`logged ${plural(result.priced_count, 'price')}`);
+  if (result.checked_off_count > 0) parts.push(`checked off ${plural(result.checked_off_count, 'grocery item')}`);
+  if (loggedTotal !== null && result.receipt_id !== null) parts.push(`counted $${loggedTotal.toFixed(2)} toward your budget`);
+  return parts.join(', ');
+};
+
 /**
- * Photo of a grocery receipt → items to add to the pantry, plus the receipt
- * total for the grocery budget. Mounted only while open, so closing it resets it.
+ * Photo of a grocery receipt → items to stock, their prices for the price
+ * book, the total for the grocery budget, and check-offs on this week's list,
+ * all saved in one request. Mounted only while open, so closing it resets it.
  */
 const ReceiptScanModal: React.FC<Props> = ({ onClose, onAdded, onError }) => {
   const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
   const [receiptBase64, setReceiptBase64] = useState<string | null>(null);
   const [receiptMediaType, setReceiptMediaType] = useState('image/jpeg');
   const [parsingReceipt, setParsingReceipt] = useState(false);
-  const [parsedItems, setParsedItems] = useState<ParsedReceiptItem[] | null>(null);
+  const [parsedItems, setParsedItems] = useState<ReviewItem[] | null>(null);
   // Receipt total, read in the same scan. Counted against the grocery budget.
   const [receiptTotal, setReceiptTotal] = useState({ total: '', store: '', date: '', count: true });
-  const [addingReceiptItems, setAddingReceiptItems] = useState(false);
+  const [checkOffList, setCheckOffList] = useState(true);
+  const [saving, setSaving] = useState(false);
 
   const handleReceiptImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -42,7 +83,7 @@ const ReceiptScanModal: React.FC<Props> = ({ onClose, onAdded, onError }) => {
     setParsingReceipt(true);
     try {
       const response = await pantryApi.parseReceipt({ image: receiptBase64, mediaType: receiptMediaType });
-      setParsedItems(response.data.items);
+      setParsedItems(response.data.items.map(toReviewItem));
       setReceiptTotal({
         total: response.data.total !== null ? response.data.total.toFixed(2) : '',
         store: response.data.store ?? '',
@@ -59,43 +100,60 @@ const ReceiptScanModal: React.FC<Props> = ({ onClose, onAdded, onError }) => {
     }
   };
 
+  const updateItem = (idx: number, patch: Partial<ReviewItem>) => {
+    setParsedItems((prev) => (prev ? prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)) : null));
+  };
+
   const handleRemoveParsedItem = (idx: number) => {
     setParsedItems((prev) => (prev ? prev.filter((_, i) => i !== idx) : null));
   };
 
-  const handleAddParsedItems = async () => {
+  const handleSave = async () => {
     if (!parsedItems || parsedItems.length === 0) return;
-    setAddingReceiptItems(true);
+    const total = parseMoney(receiptTotal.total);
+    const countedTotal = receiptTotal.count && total !== null && total > 0 ? total : null;
+    const payload: ReconcileReceiptInput = {
+      store_name: receiptTotal.store.trim() || null,
+      purchased_on: receiptTotal.date || null,
+      total: countedTotal,
+      week_start_date: checkOffList ? getWeekStartDate() : null,
+      items: parsedItems.map((item) => ({
+        ingredient_id: item.ingredient_id,
+        name: item.name,
+        quantity: item.quantity,
+        unit: item.unit,
+        category: item.category,
+        storage_location: item.storage_location,
+        // Frozen food doesn't keep to the fridge date the scan suggested.
+        expiration_date: item.storage_location === 'freezer' ? null : item.expiration_date || null,
+        price: parseMoney(item.priceText),
+        package_size: item.package_size ?? null,
+        stock_pantry: true,
+      })),
+    };
+    setSaving(true);
     try {
-      for (const item of parsedItems) {
-        await pantryApi.add({
-          ingredient_id: item.ingredient_id,
-          quantity: item.quantity,
-          unit: item.unit,
-          is_staple: false,
-          expiration_date: item.expiration_date || undefined,
-        });
-      }
-      const total = parseFloat(receiptTotal.total);
-      let logged = false;
-      if (receiptTotal.count && Number.isFinite(total) && total > 0) {
-        await receiptsApi.add({ total, store_name: receiptTotal.store || null, purchased_on: receiptTotal.date || null });
-        logged = true;
-      }
-      onAdded(`Added ${parsedItems.length} items to your pantry${logged ? ` and logged $${total.toFixed(2)}` : ''}`);
-    } catch {
-      onError('Failed to add some items to pantry');
+      const { data } = await pantryApi.reconcileReceipt(payload);
+      onAdded(reconcileSummary(data, countedTotal));
+    } catch (err) {
+      onError(errorMessage(err, 'Failed to save the receipt. Nothing was added.'));
     } finally {
-      setAddingReceiptItems(false);
+      setSaving(false);
     }
   };
 
   return (
     <div className={styles.receiptModalOverlay} onClick={onClose}>
-      <div className={styles.receiptModal} onClick={(e) => e.stopPropagation()}>
+      <div
+        className={styles.receiptModal}
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="receiptScanTitle"
+      >
         <div className={styles.receiptModalHeader}>
-          <h2>Scan Receipt</h2>
-          <button className={styles.receiptModalClose} onClick={onClose}>×</button>
+          <h2 id="receiptScanTitle">Scan Receipt</h2>
+          <button className={styles.receiptModalClose} onClick={onClose} aria-label="Close">×</button>
         </div>
 
         {!parsedItems ? (
@@ -115,6 +173,7 @@ const ReceiptScanModal: React.FC<Props> = ({ onClose, onAdded, onError }) => {
                 accept="image/*"
                 onChange={handleReceiptImageChange}
                 className={styles.receiptFileInput}
+                aria-label="Receipt photo"
               />
             </label>
             {receiptPreview && (
@@ -144,7 +203,7 @@ const ReceiptScanModal: React.FC<Props> = ({ onClose, onAdded, onError }) => {
           <div className={styles.parsedItemsSection}>
             <div className={styles.receiptTotalRow}>
               <label className={styles.receiptTotalField}>
-                <span>Receipt total{receiptTotal.store ? ` · ${receiptTotal.store}` : ''}</span>
+                <span>Receipt total</span>
                 <span className={styles.receiptTotalInput}>
                   $
                   <input
@@ -154,10 +213,30 @@ const ReceiptScanModal: React.FC<Props> = ({ onClose, onAdded, onError }) => {
                     step="0.01"
                     value={receiptTotal.total}
                     placeholder="0.00"
+                    aria-label="Receipt total"
                     onChange={(e) => setReceiptTotal({ ...receiptTotal, total: e.target.value })}
                   />
                 </span>
               </label>
+              <div className={styles.receiptMetaFields}>
+                <label className={styles.receiptMetaField}>
+                  <span>Store</span>
+                  <input
+                    value={receiptTotal.store}
+                    placeholder="Store name"
+                    maxLength={100}
+                    onChange={(e) => setReceiptTotal({ ...receiptTotal, store: e.target.value })}
+                  />
+                </label>
+                <label className={styles.receiptMetaField}>
+                  <span>Date</span>
+                  <input
+                    type="date"
+                    value={receiptTotal.date}
+                    onChange={(e) => setReceiptTotal({ ...receiptTotal, date: e.target.value })}
+                  />
+                </label>
+              </div>
               <label className={styles.receiptCount}>
                 <input
                   type="checkbox"
@@ -166,9 +245,17 @@ const ReceiptScanModal: React.FC<Props> = ({ onClose, onAdded, onError }) => {
                 />
                 Count toward my grocery budget
               </label>
+              <label className={styles.receiptCount}>
+                <input
+                  type="checkbox"
+                  checked={checkOffList}
+                  onChange={(e) => setCheckOffList(e.target.checked)}
+                />
+                Also check off matching items on this week's grocery list
+              </label>
             </div>
             <p className={styles.parsedCount}>
-              Found <strong>{parsedItems.length}</strong> items. Remove any you don't want.
+              Found <strong>{parsedItems.length}</strong> items. Check prices and where each one goes; remove any you don't want.
             </p>
             <div className={styles.parsedList}>
               {parsedItems.map((item, idx) => (
@@ -177,27 +264,51 @@ const ReceiptScanModal: React.FC<Props> = ({ onClose, onAdded, onError }) => {
                     <span className={styles.parsedItemName}>{item.name}</span>
                     <span className={styles.parsedItemDetails}>
                       {item.quantity} {item.unit} · {item.category}
+                      {item.package_size ? ` · ${item.package_size}` : ''}
                     </span>
-                    {item.expiration_date !== null && (
-                      <span className={styles.parsedItemExpiryRow}>
-                        <label className={styles.parsedItemExpiryLabel}>Exp:</label>
+                    <span className={styles.parsedItemControls}>
+                      <label className={styles.parsedItemPrice}>
+                        $
                         <input
-                          type="date"
-                          value={item.expiration_date || ''}
-                          onChange={(e) => {
-                            const updated = [...parsedItems];
-                            updated[idx] = { ...item, expiration_date: e.target.value };
-                            setParsedItems(updated);
-                          }}
-                          className={styles.parsedItemDateInput}
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          step="0.01"
+                          value={item.priceText}
+                          placeholder="—"
+                          aria-label={`Price of ${item.name}`}
+                          onChange={(e) => updateItem(idx, { priceText: e.target.value })}
                         />
-                      </span>
-                    )}
+                      </label>
+                      <select
+                        className={styles.parsedItemStorage}
+                        value={item.storage_location}
+                        aria-label={`Where ${item.name} goes`}
+                        onChange={(e) => updateItem(idx, { storage_location: e.target.value as StorageLocation })}
+                      >
+                        {STORAGE_LOCATIONS.map((location) => (
+                          <option key={location} value={location}>{STORAGE_LABEL[location]}</option>
+                        ))}
+                      </select>
+                      {item.expiration_date !== null && item.storage_location !== 'freezer' && (
+                        <span className={styles.parsedItemExpiryRow}>
+                          <label className={styles.parsedItemExpiryLabel} htmlFor={`receipt-exp-${idx}`}>Exp:</label>
+                          <input
+                            id={`receipt-exp-${idx}`}
+                            type="date"
+                            value={item.expiration_date || ''}
+                            onChange={(e) => updateItem(idx, { expiration_date: e.target.value })}
+                            className={styles.parsedItemDateInput}
+                          />
+                        </span>
+                      )}
+                    </span>
                   </div>
                   <button
                     className={styles.parsedItemRemove}
                     onClick={() => handleRemoveParsedItem(idx)}
                     title="Remove this item"
+                    aria-label={`Remove ${item.name}`}
                   >
                     ×
                   </button>
@@ -210,10 +321,10 @@ const ReceiptScanModal: React.FC<Props> = ({ onClose, onAdded, onError }) => {
               </button>
               <button
                 className={styles.addParsedButton}
-                onClick={handleAddParsedItems}
-                disabled={addingReceiptItems || parsedItems.length === 0}
+                onClick={handleSave}
+                disabled={saving || parsedItems.length === 0}
               >
-                {addingReceiptItems ? 'Adding...' : `Add ${parsedItems.length} Items to Pantry`}
+                {saving ? 'Saving...' : `Add ${plural(parsedItems.length, 'Item')} to Pantry`}
               </button>
             </div>
           </div>

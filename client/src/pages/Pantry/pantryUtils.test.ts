@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PantryItem } from '../../types';
 import {
   daysUntil,
+  defaultStorageFor,
   getExpiryStatus,
   isLowStock,
   needsNewLot,
@@ -93,5 +94,20 @@ describe('storage locations and lots', () => {
     expect(daysUntil('2026-12-09')).toBe(1);
     expect(daysUntil('2026-12-07')).toBe(-1);
     vi.useRealTimers();
+  });
+});
+
+describe('defaultStorageFor', () => {
+  it('sends perishables to the fridge and frozen lines to the freezer', () => {
+    expect(defaultStorageFor('Dairy', 'Milk')).toBe('fridge');
+    expect(defaultStorageFor('Proteins', 'Chicken thighs')).toBe('fridge');
+    expect(defaultStorageFor('Produce', 'Spinach')).toBe('fridge');
+    expect(defaultStorageFor('Produce', 'Frozen peas')).toBe('freezer');
+  });
+
+  it('keeps counter produce and dry goods in the pantry', () => {
+    expect(defaultStorageFor('Produce', 'Yellow onions')).toBe('pantry');
+    expect(defaultStorageFor('Grains & Pasta', 'Rice')).toBe('pantry');
+    expect(defaultStorageFor(undefined, 'Mystery item')).toBe('pantry');
   });
 });

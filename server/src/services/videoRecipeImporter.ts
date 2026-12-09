@@ -3,7 +3,6 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import * as cheerio from 'cheerio';
-import Anthropic from '@anthropic-ai/sdk';
 import { UPLOADS_DIR, ensureUploadsDir } from '../config/uploads';
 import { safeFetch } from '../utils/safeFetch';
 import { detectImageType } from '../utils/imageMagic';
@@ -11,19 +10,18 @@ import { scrapeRecipe } from './recipeScraper';
 import { normalizeIngredients } from './ingredientNormalizer';
 import { ParsedRecipe, RECIPE_JSON_SHAPE, RECIPE_JSON_RULES, parseRecipeResponse } from './recipeJson';
 import { reserveAiCall } from './aiQuota';
+import { completeText } from './aiProvider';
+import { ImportError } from './importError';
 
-// Sonnet 5.5 turns captions into recipes well at half Opus's price. Set
-// VIDEO_IMPORT_MODEL=claude-opus-5-5 in .env if results get worse.
-const VIDEO_MODEL = process.env.VIDEO_IMPORT_MODEL || 'claude-sonnet-5-5';
+export { ImportError };
 
 // Turns a shared cooking-video link (TikTok, YouTube, Instagram) into a recipe.
 //
 // Cheapest source first: the creator's caption or description usually has the
 // full recipe. If the caption points at a recipe blog, that page is scraped
 // instead. YouTube's spoken transcript is the fallback when the caption is thin.
-// Claude turns whatever text we found into the app's recipe shape.
-
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+// The AI provider's "smart" model (see aiProvider) turns whatever text we
+// found into the app's recipe shape.
 
 /** Where a recipe came from. 'simmer' marks the built-in budget staples. */
 export type Platform = 'tiktok' | 'youtube' | 'instagram' | 'web' | 'simmer';
@@ -33,13 +31,6 @@ export interface ImportedRecipe extends ParsedRecipe {
   platform: Platform;
   author?: string;
   imageUrl?: string;
-}
-
-/** An import failure with a message that's safe to show the user. */
-export class ImportError extends Error {
-  constructor(message: string, public status = 422) {
-    super(message);
-  }
 }
 
 // Every fetch goes through safeFetch: shared links, caption links, transcript
@@ -247,22 +238,6 @@ function recipeLinksIn(text: string): string[] {
     .slice(0, 2);
 }
 
-// Billing and key problems are the household's to fix, so say so plainly
-// instead of a generic "import failed".
-async function callClaude(params: Anthropic.MessageCreateParamsNonStreaming): Promise<Anthropic.Message> {
-  try {
-    return await anthropic.messages.create(params);
-  } catch (error) {
-    if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
-      throw new ImportError('The Anthropic API key on the server is missing or invalid. Check ANTHROPIC_API_KEY.', 503);
-    }
-    if (error instanceof Anthropic.BadRequestError && /credit balance/i.test(error.message)) {
-      throw new ImportError('The Anthropic account is out of credits. Add credits in the Anthropic Console, then try again.', 503);
-    }
-    throw error;
-  }
-}
-
 async function recipeFromVideoText(video: VideoText, platform: Platform): Promise<ParsedRecipe | null> {
   const parts = [
     video.title && `Video title: ${video.title}`,
@@ -272,13 +247,10 @@ async function recipeFromVideoText(video: VideoText, platform: Platform): Promis
   ].filter(Boolean);
   if (parts.length === 0) return null;
 
-  const message = await callClaude({
-    model: VIDEO_MODEL,
-    max_tokens: 8000,
-    messages: [
-      {
-        role: 'user',
-        content: `Below is the text from a ${platform} cooking video. Turn it into a recipe as JSON.
+  const reply = await completeText({
+    tier: 'smart',
+    maxTokens: 8000,
+    prompt: `Below is the text from a ${platform} cooking video. Turn it into a recipe as JSON.
 Return ONLY a JSON object with no other text, in exactly this shape:
 ${RECIPE_JSON_SHAPE}
 
@@ -293,11 +265,9 @@ ${RECIPE_JSON_RULES}
 <video_text>
 ${parts.join('\n\n')}
 </video_text>`,
-      },
-    ],
   });
 
-  const recipe = parseRecipeResponse(message);
+  const recipe = parseRecipeResponse(reply);
   // A name with no ingredients isn't a usable recipe.
   return recipe && recipe.ingredients.length > 0 ? recipe : null;
 }
@@ -380,7 +350,7 @@ export async function importVideoRecipe(url: string, platform: Platform, househo
     }
   }
 
-  // 2. Caption plus transcript, structured by Claude.
+  // 2. Caption plus transcript, structured by the AI model.
   await reserveAiCall(householdId, 'video');
   const recipe = await recipeFromVideoText(video, platform);
   if (!recipe) {

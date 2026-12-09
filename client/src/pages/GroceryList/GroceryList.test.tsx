@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { addDays, format, startOfWeek } from 'date-fns';
 import { MemoryRouter } from 'react-router-dom';
 import { AxiosError } from 'axios';
@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => ({
   getCombined: vi.fn(),
   plannerStatus: vi.fn(),
   getIngredientCombos: vi.fn(),
+  getAisleOrder: vi.fn(),
+  saveAisleOrder: vi.fn(),
+  // What the (mocked) store prices panel reports; null = no store chosen.
+  estimate: null as unknown,
 }));
 
 vi.mock('../../services/api', () => ({
@@ -35,9 +39,19 @@ vi.mock('../../services/api', () => ({
   calendarApi: { getCombined: mocks.getCombined },
   plannerApi: { status: mocks.plannerStatus },
   recommendationsApi: { getIngredientCombos: mocks.getIngredientCombos },
+  storesApi: { getAisleOrder: mocks.getAisleOrder, saveAisleOrder: mocks.saveAisleOrder },
+  errorMessage: (_: unknown, fallback: string) => fallback,
 }));
 
-vi.mock('../../components/StorePrices/StorePrices', () => ({ default: () => null }));
+vi.mock('../../components/StorePrices/StorePrices', async () => {
+  const { useEffect } = await import('react');
+  const StorePrices = ({ onEstimate }: { onEstimate: (e: unknown) => void }) => {
+    useEffect(() => { if (mocks.estimate) onEstimate(mocks.estimate); }, [onEstimate]);
+    return null;
+  };
+  return { default: StorePrices };
+});
+vi.mock('../../components/StorePrices/PriceBookDialog', () => ({ default: () => null }));
 vi.mock('../../components/LogReceipt/LogReceiptDialog', () => ({ default: () => null }));
 
 describe('grocery list week selection', () => {
@@ -142,5 +156,82 @@ describe('grocery list on more than one phone', () => {
     await waitFor(() => expect(screen.queryByText(/saved on this phone/)).not.toBeInTheDocument());
     expect(mocks.markPurchased).toHaveBeenLastCalledWith(1, true);
     expect(readPending()).toEqual({});
+  });
+});
+
+describe('shopping by aisle', () => {
+  const week = format(startOfWeek(new Date(), { weekStartsOn: 0 }), 'yyyy-MM-dd');
+  const item = (id: number, name: string, category: string) => ({
+    id, ingredient_id: id, ingredient_name: name, category, quantity: 1, unit: 'unit',
+    is_purchased: false, week_start_date: week,
+  });
+  const price = (id: number, name: string, extra: Record<string, unknown>) => ({
+    id, name, product: null, size: null, price: 2, regular_price: null, ...extra,
+  });
+  const headings = () => screen.getAllByRole('heading', { level: 2 }).map((h) => h.firstChild?.textContent);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    forgetPending();
+    localStorage.clear();
+    mocks.getCombined.mockResolvedValue({ data: [] });
+    mocks.plannerStatus.mockResolvedValue({ data: { budget: null } });
+    mocks.getIngredientCombos.mockResolvedValue({ data: [] });
+    mocks.getList.mockResolvedValue({
+      data: [item(1, 'Rice', 'Grains & Pasta'), item(2, 'Beans', 'Canned Goods'), item(3, 'Lemons', 'Produce'), item(4, 'Eggs', 'Dairy')],
+    });
+    mocks.estimate = {
+      store: { locationId: '1', name: "Smith's" },
+      total: 8,
+      items: [
+        price(1, 'Rice', { aisle: 'Aisle 10' }),
+        price(2, 'Beans', { aisle: 'Aisle 2' }),
+        price(3, 'Lemons', { aisle: null }),
+        price(4, 'Eggs', { price: 3.49, source: 'receipt', store_name: 'Costco' }),
+      ],
+    };
+    mocks.getAisleOrder.mockResolvedValue({ data: { store_name: "Smith's", aisle_order: [] } });
+  });
+  afterEach(() => { mocks.estimate = null; });
+
+  it('shows aisle pills and receipt prices in the category view without asking for an aisle order', async () => {
+    render(<MemoryRouter><GroceryList /></MemoryRouter>);
+    await screen.findByText('Rice');
+    expect(await screen.findByText('Aisle 10')).toHaveClass(/aislePill/);
+    expect(screen.getByText(/~\$3\.49/)).toHaveTextContent("~$3.49 · Costco");
+    expect(mocks.getAisleOrder).not.toHaveBeenCalled();
+  });
+
+  it('groups by aisle in natural order, then category fallbacks, and remembers the choice', async () => {
+    render(<MemoryRouter><GroceryList /></MemoryRouter>);
+    await screen.findByText('Rice');
+    fireEvent.click(screen.getByRole('button', { name: 'By Aisle' }));
+    await waitFor(() => expect(mocks.getAisleOrder).toHaveBeenCalledWith("Smith's"));
+    await waitFor(() => expect(headings().slice(0, 4)).toEqual(['Aisle 2', 'Aisle 10', 'Dairy', 'Produce']));
+    expect(screen.getByRole('button', { name: 'By Aisle' })).toHaveAttribute('aria-pressed', 'true');
+    expect(localStorage.getItem('simmer.groceryGroupBy')).toBe('aisle');
+  });
+
+  it('follows the saved order and saves a new one from the reorder dialog', async () => {
+    mocks.getAisleOrder.mockResolvedValue({ data: { store_name: "Smith's", aisle_order: ['Produce', 'Bakery'] } });
+    mocks.saveAisleOrder.mockImplementation((_store: string, order: string[]) =>
+      Promise.resolve({ data: { store_name: "Smith's", aisle_order: order } }));
+    localStorage.setItem('simmer.groceryGroupBy', 'aisle');
+    render(<MemoryRouter><GroceryList /></MemoryRouter>);
+    await screen.findByText('Rice');
+    await waitFor(() => expect(headings().slice(0, 4)).toEqual(['Produce', 'Aisle 2', 'Aisle 10', 'Dairy']));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reorder aisles' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reorder aisles' });
+    expect(within(dialog).getByRole('button', { name: 'Move Produce up' })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move Dairy up' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save order' }));
+
+    // Aisles not on this week's list keep their saved place at the end.
+    await waitFor(() => expect(mocks.saveAisleOrder).toHaveBeenCalledWith(
+      "Smith's", ['Produce', 'Aisle 2', 'Dairy', 'Aisle 10', 'Bakery'],
+    ));
+    await waitFor(() => expect(headings().slice(0, 4)).toEqual(['Produce', 'Aisle 2', 'Dairy', 'Aisle 10']));
+    expect(screen.queryByRole('dialog', { name: 'Reorder aisles' })).not.toBeInTheDocument();
   });
 });

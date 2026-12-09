@@ -212,6 +212,10 @@ export interface ParsedReceiptItem {
   unit: string;
   category: string;
   expiration_date: string | null;
+  /** Line price read off the receipt, when it could be. */
+  price?: number | null;
+  /** Package size printed on the line ("12 oz"), when there is one. */
+  package_size?: string | null;
 }
 
 export interface ParsedReceipt {
@@ -267,6 +271,37 @@ export interface DeletedLeftover {
   id: number;
 }
 
+export interface ReconcileReceiptItem {
+  ingredient_id?: number;
+  name: string;
+  quantity?: number;
+  unit?: string;
+  category?: string;
+  storage_location?: StorageLocation;
+  expiration_date?: string | null;
+  price?: number | null;
+  package_size?: string | null;
+  /** Put this line in the pantry (false: only record its price). */
+  stock_pantry?: boolean;
+}
+
+export interface ReconcileReceiptInput {
+  store_name?: string | null;
+  purchased_on?: string | null;
+  /** Counted against the grocery budget when set. */
+  total?: number | null;
+  /** Check off matching items on this week's grocery list. */
+  week_start_date?: string | null;
+  items: ReconcileReceiptItem[];
+}
+
+export interface ReconcileReceiptResult {
+  receipt_id: number | null;
+  stocked_count: number;
+  priced_count: number;
+  checked_off_count: number;
+}
+
 // Pantry
 export const pantryApi = {
   getAll: () => api.get<PantryItem[]>('/pantry'),
@@ -285,6 +320,9 @@ export const pantryApi = {
     api.post('/pantry/consume-servings', data),
   parseReceipt: (data: { image: string; mediaType: string }) =>
     api.post<ParsedReceipt>('/pantry/parse-receipt', data),
+  /** One request for a scanned receipt: stock the pantry, log prices and the total, check off the list. */
+  reconcileReceipt: (data: ReconcileReceiptInput) =>
+    api.post<ReconcileReceiptResult>('/pantry/reconcile-receipt', data),
   useItUp: (days = 5) =>
     api.get<UseItUpResult>('/pantry/use-it-up', { params: { days } }),
   suggestedExpiry: (name: string, category?: string) =>
@@ -664,6 +702,34 @@ export interface PriceEstimateItem {
   price: number | null;
   /** Set when price is a sale price. */
   regular_price: number | null;
+  /** Where the store shelves it ("Aisle 7", "Produce"). */
+  aisle?: string | null;
+  /** 'receipt' when the price comes from the household's own receipts rather than the store. */
+  source?: 'store' | 'receipt' | null;
+  /** The store a receipt price was paid at. */
+  store_name?: string | null;
+}
+
+export interface PriceHistoryEntry {
+  ingredient_key: string;
+  ingredient_name: string;
+  latest_price: number;
+  latest_store: string;
+  latest_on: string;
+  best_price: number;
+  best_store: string;
+  observations: Array<{
+    store_name: string;
+    price: number;
+    unit: string | null;
+    package_size: string | null;
+    observed_on: string;
+  }>;
+}
+
+export interface AisleOrder {
+  store_name: string;
+  aisle_order: string[];
 }
 
 export interface PriceEstimate {
@@ -681,4 +747,11 @@ export const storesApi = {
     api.get<PriceEstimate>('/stores/estimate', { params: { week_start_date: weekStartDate } }),
   recipeEstimates: (weekStartDate: string) =>
     api.get<RecipePriceEstimates>('/stores/recipe-estimates', { params: { week_start_date: weekStartDate } }),
+  /** Prices recorded from the household's receipts, optionally filtered by name. */
+  priceHistory: (q?: string) =>
+    api.get<PriceHistoryEntry[]>('/stores/price-history', q ? { params: { q } } : undefined),
+  getAisleOrder: (storeName: string) =>
+    api.get<AisleOrder>('/stores/aisle-order', { params: { store: storeName } }),
+  saveAisleOrder: (storeName: string, aisleOrder: string[]) =>
+    api.put<AisleOrder>('/stores/aisle-order', { store_name: storeName, aisle_order: aisleOrder }),
 };

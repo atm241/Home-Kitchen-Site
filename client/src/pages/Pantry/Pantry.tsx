@@ -439,7 +439,9 @@ const Pantry: React.FC = () => {
           onAdded={(message) => {
             showNotification('success', message);
             setShowReceiptModal(false);
+            // New lots can change what's expiring soon, not just the list.
             loadPantry();
+            loadUseItUp();
           }}
           onError={showError}
         />

@@ -1,14 +1,18 @@
 // Daily per-household caps on the AI calls users can trigger directly.
 //
-// Every household shares the server owner's Anthropic key, so without a cap
+// Every household shares the server owner's AI key, so without a cap
 // one account (or a runaway Shortcut) could import hundreds of videos and
 // run up the bill. Cheap background calls (categorizing, ingredient cleanup)
 // are not capped; they only happen as a side effect of an import.
 //
 // Limits are a rolling 24 hours, overridable per kind in .env, e.g.
 // AI_DAILY_LIMIT_VIDEO=40. Set a limit to 0 to switch that feature off.
+//
+// A local Ollama model costs nothing per call, so with AI_PROVIDER=ollama a
+// kind is uncapped unless its AI_DAILY_LIMIT_* is set explicitly.
 import pool, { releaseClient } from '../config/database';
-import { ImportError } from './videoRecipeImporter';
+import { ImportError } from './importError';
+import { getAiProviderName } from './aiProvider';
 
 export type AiKind = 'video' | 'photo' | 'receipt';
 
@@ -27,10 +31,19 @@ const LABELS: Record<AiKind, string> = {
   receipt: 'receipt scans',
 };
 
-export function dailyLimit(kind: AiKind): number {
+function limitOverride(kind: AiKind): number | null {
   const raw = process.env[`AI_DAILY_LIMIT_${kind.toUpperCase()}`];
   const parsed = raw === undefined || raw === '' ? NaN : Number(raw);
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : DEFAULT_LIMITS[kind];
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : null;
+}
+
+export function dailyLimit(kind: AiKind): number {
+  return limitOverride(kind) ?? DEFAULT_LIMITS[kind];
+}
+
+/** True when calls of this kind aren't counted at all (free local model, no explicit cap). */
+export function isUncapped(kind: AiKind): boolean {
+  return getAiProviderName() === 'ollama' && limitOverride(kind) === null;
 }
 
 /**
@@ -40,6 +53,7 @@ export function dailyLimit(kind: AiKind): number {
  * capped too.
  */
 export async function reserveAiCall(householdId: number, kind: AiKind): Promise<void> {
+  if (isUncapped(kind)) return;
   const limit = dailyLimit(kind);
   const client = await pool.connect();
   let reserved = false;
