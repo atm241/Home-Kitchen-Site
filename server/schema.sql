@@ -75,7 +75,8 @@ CREATE TABLE IF NOT EXISTS recipe_ingredients (
     CONSTRAINT recipe_ingredients_recipe_id_ingredient_id_key UNIQUE (recipe_id, ingredient_id)
 );
 
--- Pantry items (what you currently have)
+-- Pantry lots (what you currently have). One ingredient can have several
+-- lots: fresh in the fridge, more in the freezer, a spare in the pantry.
 CREATE TABLE IF NOT EXISTS pantry (
     id SERIAL PRIMARY KEY,
     household_id INTEGER NOT NULL REFERENCES households(id) ON DELETE CASCADE,
@@ -89,8 +90,11 @@ CREATE TABLE IF NOT EXISTS pantry (
     is_frozen BOOLEAN NOT NULL DEFAULT FALSE,
     frozen_on DATE,
     thaw_lead_days SMALLINT NOT NULL DEFAULT 1 CONSTRAINT pantry_thaw_lead_days_check CHECK (thaw_lead_days BETWEEN 0 AND 7),
-    last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(household_id, ingredient_id)
+    -- Kept in step with is_frozen: 'freezer' exactly when is_frozen.
+    storage_location VARCHAR(20) NOT NULL DEFAULT 'pantry'
+        CONSTRAINT pantry_storage_location_check CHECK (storage_location IN ('fridge', 'freezer', 'pantry')),
+    lot_note VARCHAR(120),
+    last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Grocery store prices
@@ -222,6 +226,20 @@ CREATE TABLE IF NOT EXISTS cook_history (
     cooked_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Cooked food that's left over (mirrors migrations/018_pantry_lots_and_leftovers.sql)
+CREATE TABLE IF NOT EXISTS leftovers (
+    id SERIAL PRIMARY KEY,
+    household_id INTEGER NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+    recipe_id INTEGER REFERENCES recipes(id) ON DELETE SET NULL,
+    name VARCHAR(255) NOT NULL,
+    servings_remaining DECIMAL(10, 2) NOT NULL CHECK (servings_remaining > 0),
+    storage_location VARCHAR(20) NOT NULL DEFAULT 'fridge' CHECK (storage_location IN ('fridge', 'freezer')),
+    cooked_on DATE NOT NULL DEFAULT CURRENT_DATE,
+    expiration_date DATE,
+    notes TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Cached AI-generated ingredient combo suggestions (per pantry signature)
 CREATE TABLE IF NOT EXISTS cached_ingredient_combos (
     id SERIAL PRIMARY KEY,
@@ -248,6 +266,9 @@ CREATE INDEX IF NOT EXISTS idx_recipes_name ON recipes(name);
 CREATE INDEX IF NOT EXISTS idx_ingredients_household ON ingredients(household_id);
 CREATE INDEX IF NOT EXISTS idx_ingredients_name ON ingredients(name);
 CREATE INDEX IF NOT EXISTS idx_pantry_household ON pantry(household_id);
+CREATE INDEX IF NOT EXISTS idx_pantry_household_location ON pantry(household_id, storage_location);
+CREATE INDEX IF NOT EXISTS idx_pantry_household_ingredient ON pantry(household_id, ingredient_id);
+CREATE INDEX IF NOT EXISTS idx_leftovers_household ON leftovers(household_id);
 CREATE INDEX IF NOT EXISTS idx_scheduled_meals_household ON scheduled_meals(household_id);
 CREATE INDEX IF NOT EXISTS idx_scheduled_meals_date ON scheduled_meals(meal_date);
 CREATE INDEX IF NOT EXISTS idx_calendar_events_household ON calendar_events(household_id);

@@ -77,6 +77,13 @@ export interface CreateRecipeInput {
   ingredients?: CreateRecipeIngredient[];
 }
 
+export type StorageLocation = 'fridge' | 'freezer' | 'pantry';
+export type LeftoverLocation = Exclude<StorageLocation, 'pantry'>;
+
+/**
+ * One lot of an ingredient. An ingredient can have several lots, e.g. fresh
+ * chicken in the fridge and a frozen pack in the freezer.
+ */
 export interface PantryItem {
   id: number;
   ingredient_id: number;
@@ -91,7 +98,23 @@ export interface PantryItem {
   frozen_on?: string | null;
   /** Days before a planned meal to move it to the fridge (0–7). */
   thaw_lead_days?: number;
+  storage_location?: StorageLocation;
+  /** Short label for this lot ("opened", "Costco pack"). */
+  lot_note?: string | null;
   last_updated?: string;
+}
+
+/** Cooked food saved for later, counted in servings. */
+export interface LeftoverItem {
+  id: number;
+  recipe_id: number | null;
+  name: string;
+  servings_remaining: number;
+  storage_location: LeftoverLocation;
+  cooked_on: string;
+  expiration_date: string | null;
+  notes: string | null;
+  image_url?: string | null;
 }
 
 export interface ScheduledMeal {

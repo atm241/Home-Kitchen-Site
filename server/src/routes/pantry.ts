@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import Anthropic from '@anthropic-ai/sdk';
+import type { PoolClient } from 'pg';
 import pool, { releaseClient } from '../config/database';
 import { belongsToHousehold } from '../utils/ownership';
 import { categorizeIngredient } from '../services/ingredientCategorizer';
@@ -7,8 +8,11 @@ import { lookupBarcode } from '../services/barcodeService';
 import { getExpirationDate } from '../services/shelfLife';
 import { reserveAiCall } from '../services/aiQuota';
 import { ImportError } from '../services/videoRecipeImporter';
-import { pantryMatcher, PantryRow } from '../services/pantryMatch';
-import { normalizeUnit } from '../services/planGrocery';
+import { pantryMultiMatcher, PantryRow } from '../services/pantryMatch';
+import { convertQuantity, convertQuantityForNames, normalizeUnit } from '../services/unitConversion';
+import {
+  inferStorageLocation, isLeftoverLocation, isStorageLocation, leftoverShelfDays, StorageLocation,
+} from '../services/storageLocation';
 import { daysBetween, intInRange, isDate, isOptionalDate, shiftDate, thawLeadDays } from '../utils/validate';
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
@@ -16,10 +20,14 @@ const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const router = express.Router();
 const MAX_QUANTITY = 99999;
 const MAX_REMINDER_RANGE_DAYS = 120;
+const MAX_LOT_NOTE = 120;
+const MAX_SERVINGS = 1000;
+const MAX_NOTES = 2000;
 
 interface FrozenStock extends PantryRow {
   id: number;
   thaw_lead_days: number;
+  storage_location: string;
 }
 
 /**
@@ -40,16 +48,61 @@ function parsePantryFields(body: Record<string, unknown>) {
   if (!isOptionalDate(body.frozen_on)) errors.push('frozen_on must be YYYY-MM-DD');
   const leadDays = body.thaw_lead_days === undefined ? null : thawLeadDays(body.thaw_lead_days);
   if (body.thaw_lead_days !== undefined && leadDays === null) errors.push('thaw_lead_days must be 0–7');
+
+  const locationGiven = body.storage_location !== undefined && body.storage_location !== null;
+  if (locationGiven && !isStorageLocation(body.storage_location)) {
+    errors.push("storage_location must be 'fridge', 'freezer' or 'pantry'");
+  }
+  const lotNoteGiven = body.lot_note !== undefined;
+  if (lotNoteGiven && body.lot_note !== null && typeof body.lot_note !== 'string') errors.push('lot_note must be text');
+  if (typeof body.lot_note === 'string' && body.lot_note.trim().length > MAX_LOT_NOTE) {
+    errors.push(`lot_note must be at most ${MAX_LOT_NOTE} characters`);
+  }
+  if (body.create_new_lot !== undefined && typeof body.create_new_lot !== 'boolean') {
+    errors.push('create_new_lot must be true or false');
+  }
+
+  // storage_location and is_frozen describe the same thing; the location
+  // wins when both are sent. Either may come back null ("not said").
+  let storageLocation: StorageLocation | null = locationGiven && isStorageLocation(body.storage_location)
+    ? body.storage_location
+    : null;
+  let isFrozen = typeof body.is_frozen === 'boolean' ? body.is_frozen : null;
+  if (storageLocation) isFrozen = storageLocation === 'freezer';
+  else if (isFrozen === true) storageLocation = 'freezer';
+
   return {
     errors,
     quantity,
     unit,
     expirationDate: (body.expiration_date as string) || null,
     isStaple: body.is_staple === true,
-    isFrozen: typeof body.is_frozen === 'boolean' ? body.is_frozen : null,
+    isStapleGiven: typeof body.is_staple === 'boolean',
+    isFrozen,
     frozenOn: (body.frozen_on as string) || null,
     leadDays,
+    storageLocation,
+    lotNote: typeof body.lot_note === 'string' ? body.lot_note.trim() || null : null,
+    lotNoteGiven,
+    createNewLot: body.create_new_lot === true,
   };
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** A positive serving count up to MAX_SERVINGS, or null. */
+function servingsValue(value: unknown): number | null {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 && n <= MAX_SERVINGS ? n : null;
+}
+
+/** Optional free-text field: undefined (not sent), null (clear) or trimmed text. */
+function optionalText(value: unknown, max: number): { ok: boolean; value: string | null | undefined } {
+  if (value === undefined) return { ok: true, value: undefined };
+  if (value === null) return { ok: true, value: null };
+  if (typeof value !== 'string' || value.length > max) return { ok: false, value: undefined };
+  return { ok: true, value: value.trim() || null };
 }
 
 // Frozen pantry items used by meals in the date range, each with the day to
@@ -77,14 +130,23 @@ router.get('/thaw-reminders', async (req: Request, res: Response) => {
         [req.householdId, start, end]
       ),
       pool.query(
-        `SELECT p.id, p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple, p.thaw_lead_days
+        `SELECT p.id, p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple, p.thaw_lead_days,
+                p.storage_location, p.expiration_date, p.is_frozen
          FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id
          WHERE p.household_id = $1 AND p.is_frozen
            AND (p.is_staple OR COALESCE(p.quantity, 1) > 0)`,
         [req.householdId]
       ),
     ]);
-    const findFrozen = pantryMatcher<FrozenStock>(stock.rows);
+    const findFrozenLots = pantryMultiMatcher<FrozenStock>(stock.rows);
+    // The frozen lot a recipe line draws on: the first one whose amount can
+    // be compared with the recipe's unit, else simply the first.
+    const findFrozen = (ingredientId: number, name: string, unit: string | null) => {
+      const lots = findFrozenLots(ingredientId, name);
+      return lots.find((lot) =>
+        lot.quantity !== null && convertQuantityForNames(1, unit, lot.unit, [name, lot.name]) !== null
+      ) ?? lots[0];
+    };
 
     interface Reminder {
       meal_id: number;
@@ -103,10 +165,12 @@ router.get('/thaw-reminders', async (req: Request, res: Response) => {
       thaw_lead_days: number;
     }
     const reminders = new Map<string, Reminder>();
+    // The recipe line each reminder came from, for unit conversion.
+    const recipeNames = new Map<Reminder, string>();
 
     // Meals arrive in date order, so Map insertion order is date order too.
     for (const meal of meals.rows) {
-      const frozen = findFrozen(Number(meal.ingredient_id), meal.ingredient_name);
+      const frozen = findFrozen(Number(meal.ingredient_id), meal.ingredient_name, meal.recipe_unit);
       if (!frozen) continue;
       const mealDate = String(meal.meal_date);
       const required = meal.recipe_quantity === null
@@ -118,7 +182,7 @@ router.get('/thaw-reminders', async (req: Request, res: Response) => {
       const total = required === null || existing?.quantity_to_thaw === null
         ? null
         : (existing?.quantity_to_thaw ?? 0) + required;
-      reminders.set(key, {
+      const reminder: Reminder = {
         meal_id: Number(meal.meal_id),
         recipe_id: Number(meal.recipe_id),
         recipe_name: meal.recipe_name,
@@ -133,19 +197,25 @@ router.get('/thaw-reminders', async (req: Request, res: Response) => {
         unit_on_hand: frozen.unit,
         enough_in_freezer: null,
         thaw_lead_days: Number(frozen.thaw_lead_days),
-      });
+      };
+      reminders.set(key, reminder);
+      recipeNames.set(reminder, meal.ingredient_name);
     }
 
-    // Draw each frozen item down meal by meal, in date order.
+    // Draw each frozen lot down meal by meal, in date order, in the lot's
+    // own unit: 8 oz for dinner comes out of a 2 lb bag as 0.5 lb.
     const remaining = new Map<number, number>();
     for (const reminder of reminders.values()) {
       if (reminder.quantity_to_thaw !== null) {
-        reminder.quantity_to_thaw = Math.round(reminder.quantity_to_thaw * 100) / 100;
+        reminder.quantity_to_thaw = round2(reminder.quantity_to_thaw);
       }
-      const comparable = reminder.quantity_to_thaw !== null && reminder.quantity_on_hand !== null &&
-        normalizeUnit(reminder.unit) === normalizeUnit(reminder.unit_on_hand);
-      if (!comparable) continue;
-      const left = (remaining.get(reminder.pantry_id) ?? reminder.quantity_on_hand!) - reminder.quantity_to_thaw!;
+      if (reminder.quantity_to_thaw === null || reminder.quantity_on_hand === null) continue;
+      const needed = convertQuantityForNames(
+        reminder.quantity_to_thaw, reminder.unit, reminder.unit_on_hand,
+        [recipeNames.get(reminder), reminder.ingredient_name]
+      );
+      if (needed === null) continue;
+      const left = (remaining.get(reminder.pantry_id) ?? reminder.quantity_on_hand) - needed;
       remaining.set(reminder.pantry_id, left);
       reminder.enough_in_freezer = left >= -0.001;
     }
@@ -159,6 +229,133 @@ router.get('/thaw-reminders', async (req: Request, res: Response) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Leftovers: cooked food in the fridge or freezer, counted in servings.
+// Mounted before the /:id routes.
+// ---------------------------------------------------------------------------
+
+router.get('/leftovers', async (req: Request, res: Response) => {
+  try {
+    const result = await pool.query(
+      `SELECT l.*, r.image_url
+       FROM leftovers l
+       LEFT JOIN recipes r ON r.id = l.recipe_id AND r.household_id = l.household_id
+       WHERE l.household_id = $1
+       ORDER BY l.expiration_date ASC NULLS LAST, l.cooked_on DESC, l.id DESC`,
+      [req.householdId]
+    );
+    res.json(result.rows);
+  } catch (error) {
+    console.error('Error fetching leftovers:', error);
+    res.status(500).json({ error: 'Failed to fetch leftovers' });
+  }
+});
+
+router.post('/leftovers', async (req: Request, res: Response) => {
+  const body = req.body ?? {};
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  const servings = servingsValue(body.servings_remaining);
+  const location = body.storage_location ?? 'fridge';
+  const notes = optionalText(body.notes, MAX_NOTES);
+  const errors: string[] = [];
+  if (!name || name.length > 255) errors.push('name is required (at most 255 characters)');
+  if (servings === null) errors.push(`servings_remaining must be more than 0 and at most ${MAX_SERVINGS}`);
+  if (!isLeftoverLocation(location)) errors.push("storage_location must be 'fridge' or 'freezer'");
+  if (!isOptionalDate(body.expiration_date)) errors.push('expiration_date must be YYYY-MM-DD');
+  if (!notes.ok) errors.push(`notes must be text (at most ${MAX_NOTES} characters)`);
+  const recipeGiven = body.recipe_id !== undefined && body.recipe_id !== null;
+  if (recipeGiven && intInRange(body.recipe_id, 1, 2147483647) === null) errors.push('recipe_id must be a recipe id');
+  if (errors.length) return res.status(400).json({ error: errors.join('; ') });
+  try {
+    if (recipeGiven && !(await belongsToHousehold(pool, 'recipes', body.recipe_id, req.householdId))) {
+      return res.status(404).json({ error: 'Recipe not found' });
+    }
+    const result = await pool.query(
+      `INSERT INTO leftovers (household_id, recipe_id, name, servings_remaining, storage_location, expiration_date, notes)
+       VALUES ($1, $2, $3, $4, $5, COALESCE($6::date, CURRENT_DATE + $7::int), $8)
+       RETURNING *`,
+      [req.householdId, recipeGiven ? Number(body.recipe_id) : null, name, servings, location,
+        body.expiration_date || null, leftoverShelfDays(location), notes.value ?? null]
+    );
+    res.status(201).json(result.rows[0]);
+  } catch (error) {
+    console.error('Error adding leftovers:', error);
+    res.status(500).json({ error: 'Failed to add leftovers' });
+  }
+});
+
+// Fields left out keep their values. Eating the last serving (0 or less
+// remaining) deletes the row. Moving leftovers between fridge and freezer
+// without a new expiration_date restarts the clock for the new place.
+router.patch('/leftovers/:id', async (req: Request, res: Response) => {
+  const id = intInRange(req.params.id, 1, 2147483647);
+  if (id === null) return res.status(400).json({ error: 'Invalid ID' });
+  const body = req.body ?? {};
+  const errors: string[] = [];
+  let servings: number | null = null;
+  if (body.servings_remaining !== undefined) {
+    servings = typeof body.servings_remaining === 'boolean' || body.servings_remaining === null || body.servings_remaining === ''
+      ? NaN
+      : Number(body.servings_remaining);
+    if (!Number.isFinite(servings) || servings > MAX_SERVINGS) errors.push(`servings_remaining must be a number up to ${MAX_SERVINGS}`);
+  }
+  if (body.storage_location !== undefined && !isLeftoverLocation(body.storage_location)) {
+    errors.push("storage_location must be 'fridge' or 'freezer'");
+  }
+  if (!isOptionalDate(body.expiration_date)) errors.push('expiration_date must be YYYY-MM-DD');
+  const notes = optionalText(body.notes, MAX_NOTES);
+  if (!notes.ok) errors.push(`notes must be text (at most ${MAX_NOTES} characters)`);
+  if (errors.length) return res.status(400).json({ error: errors.join('; ') });
+
+  try {
+    if (servings !== null && servings <= 0) {
+      const deleted = await pool.query(
+        'DELETE FROM leftovers WHERE id = $1 AND household_id = $2 RETURNING id',
+        [id, req.householdId]
+      );
+      if (!deleted.rowCount) return res.status(404).json({ error: 'Leftovers not found' });
+      return res.json({ deleted: true, id });
+    }
+    const location = body.storage_location ?? null;
+    const result = await pool.query(
+      `UPDATE leftovers
+       SET servings_remaining = COALESCE($1::numeric, servings_remaining),
+           storage_location = COALESCE($2::varchar, storage_location),
+           expiration_date = CASE
+             WHEN $3 THEN $4::date
+             WHEN $2::varchar IS NOT NULL AND $2::varchar <> storage_location THEN CURRENT_DATE + $5::int
+             ELSE expiration_date END,
+           notes = CASE WHEN $6 THEN $7 ELSE notes END
+       WHERE id = $8 AND household_id = $9
+       RETURNING *`,
+      [servings, location, body.expiration_date !== undefined, body.expiration_date || null,
+        isLeftoverLocation(location) ? leftoverShelfDays(location) : 0,
+        notes.value !== undefined, notes.value ?? null, id, req.householdId]
+    );
+    if (!result.rowCount) return res.status(404).json({ error: 'Leftovers not found' });
+    res.json(result.rows[0]);
+  } catch (error) {
+    console.error('Error updating leftovers:', error);
+    res.status(500).json({ error: 'Failed to update leftovers' });
+  }
+});
+
+router.delete('/leftovers/:id', async (req: Request, res: Response) => {
+  const id = intInRange(req.params.id, 1, 2147483647);
+  if (id === null) return res.status(400).json({ error: 'Invalid ID' });
+  try {
+    const result = await pool.query(
+      'DELETE FROM leftovers WHERE id = $1 AND household_id = $2 RETURNING id',
+      [id, req.householdId]
+    );
+    if (!result.rowCount) return res.status(404).json({ error: 'Leftovers not found' });
+    res.json({ deleted: true, id });
+  } catch (error) {
+    console.error('Error deleting leftovers:', error);
+    res.status(500).json({ error: 'Failed to delete leftovers' });
+  }
+});
+
 // Get all pantry items
 router.get('/', async (req: Request, res: Response) => {
   try {
@@ -167,7 +364,9 @@ router.get('/', async (req: Request, res: Response) => {
       FROM pantry p
       JOIN ingredients i ON p.ingredient_id = i.id
       WHERE p.household_id = $1
-      ORDER BY i.name ASC
+      ORDER BY i.name ASC,
+               CASE p.storage_location WHEN 'fridge' THEN 0 WHEN 'pantry' THEN 1 ELSE 2 END,
+               p.expiration_date ASC NULLS LAST, p.id
     `, [req.householdId]);
     res.json(result.rows);
   } catch (error) {
@@ -206,44 +405,109 @@ router.get('/barcode/:code', async (req: Request, res: Response) => {
   }
 });
 
-// Add item to pantry (replaces the existing row for that ingredient).
-// Frozen fields left out of the body keep their current values.
+type PantryFields = ReturnType<typeof parsePantryFields>;
+
+/**
+ * Add a lot, or top up the one it belongs with. A lot of the same ingredient
+ * in the same place with the same expiry (or both undated) is the same lot,
+ * unless create_new_lot is set. Stock in a unit that can't be added to the
+ * existing lot's ("1 bag" onto "2 cups") becomes its own lot too.
+ */
+async function addOrMergeLot(
+  client: PoolClient,
+  householdId: number,
+  ingredient: { id: number; name: string; category: string | null },
+  fields: PantryFields
+): Promise<{ row: Record<string, unknown>; merged: boolean }> {
+  const location: StorageLocation = fields.storageLocation ?? inferStorageLocation(ingredient.category);
+  const isFrozen = location === 'freezer';
+
+  if (!fields.createNewLot) {
+    const existing = (await client.query(
+      `SELECT id, quantity, unit FROM pantry
+       WHERE household_id = $1 AND ingredient_id = $2 AND storage_location = $3
+         AND expiration_date IS NOT DISTINCT FROM $4::date
+       ORDER BY id LIMIT 1
+       FOR UPDATE`,
+      [householdId, ingredient.id, location, fields.expirationDate]
+    )).rows[0];
+
+    if (existing) {
+      const oldQty = existing.quantity === null ? null : Number(existing.quantity);
+      let quantity: number | null = oldQty;
+      let unit: string | null = existing.unit;
+      let mergeable = true;
+      if (fields.quantity !== null) {
+        if (!oldQty) {
+          // Nothing (or an unknown amount) left: the new stock replaces it.
+          [quantity, unit] = [fields.quantity, fields.unit ?? existing.unit];
+        } else {
+          const added = convertQuantity(fields.quantity, fields.unit ?? existing.unit, existing.unit, ingredient.name);
+          if (added === null) mergeable = false;
+          else quantity = round2(oldQty + added);
+        }
+      }
+      if (mergeable) {
+        const result = await client.query(
+          `UPDATE pantry
+           SET quantity = $1, unit = $2,
+               is_staple = COALESCE($3::boolean, is_staple),
+               is_frozen = $4,
+               frozen_on = CASE WHEN $4 THEN COALESCE($5::date, frozen_on, CURRENT_DATE) END,
+               thaw_lead_days = COALESCE($6::smallint, thaw_lead_days),
+               lot_note = CASE WHEN $7 THEN $8 ELSE lot_note END,
+               last_updated = CURRENT_TIMESTAMP
+           WHERE id = $9
+           RETURNING *`,
+          [quantity, unit, fields.isStapleGiven ? fields.isStaple : null, isFrozen, fields.frozenOn,
+            fields.leadDays, fields.lotNoteGiven, fields.lotNote, existing.id]
+        );
+        return { row: result.rows[0], merged: true };
+      }
+    }
+  }
+
+  const result = await client.query(
+    `INSERT INTO pantry (household_id, ingredient_id, quantity, unit, expiration_date, is_staple,
+                         is_frozen, frozen_on, thaw_lead_days, storage_location, lot_note, last_updated)
+     VALUES ($1, $2, $3, $4, $5, $6, $7,
+             CASE WHEN $7 THEN COALESCE($8::date, CURRENT_DATE) END,
+             COALESCE($9::smallint, 1), $10, $11, CURRENT_TIMESTAMP)
+     RETURNING *`,
+    [householdId, ingredient.id, fields.quantity, fields.unit, fields.expirationDate, fields.isStaple,
+      isFrozen, fields.frozenOn, fields.leadDays, location, fields.lotNote]
+  );
+  return { row: result.rows[0], merged: false };
+}
+
+// Add a pantry lot. storage_location ('fridge' | 'freezer' | 'pantry') and
+// is_frozen are kept in step; with neither, the place is inferred from the
+// ingredient's category. Matching stock is merged (see addOrMergeLot).
 router.post('/', async (req: Request, res: Response) => {
   const body = req.body ?? {};
   const fields = parsePantryFields(body);
   if (fields.errors.length) return res.status(400).json({ error: fields.errors.join('; ') });
+  const ingredientId = intInRange(body.ingredient_id, 1, 2147483647);
+  if (ingredientId === null) return res.status(404).json({ error: 'Ingredient not found' });
+
+  const client = await pool.connect();
   try {
-    if (!(await belongsToHousehold(pool, 'ingredients', body.ingredient_id, req.householdId))) {
-      return res.status(404).json({ error: 'Ingredient not found' });
-    }
+    const ingredient = (await client.query(
+      'SELECT id, name, category FROM ingredients WHERE id = $1 AND household_id = $2',
+      [ingredientId, req.householdId]
+    )).rows[0];
+    if (!ingredient) return res.status(404).json({ error: 'Ingredient not found' });
 
-    const result = await pool.query(`
-      INSERT INTO pantry (household_id, ingredient_id, quantity, unit, expiration_date, is_staple,
-                          is_frozen, frozen_on, thaw_lead_days, last_updated)
-      VALUES ($1, $2, $3, $4, $5, $6,
-              COALESCE($7::boolean, false),
-              CASE WHEN COALESCE($7::boolean, false) THEN COALESCE($8::date, CURRENT_DATE) END,
-              COALESCE($9::smallint, 1),
-              CURRENT_TIMESTAMP)
-      ON CONFLICT (household_id, ingredient_id)
-      DO UPDATE SET
-        quantity = EXCLUDED.quantity,
-        unit = EXCLUDED.unit,
-        expiration_date = EXCLUDED.expiration_date,
-        is_staple = EXCLUDED.is_staple,
-        is_frozen = COALESCE($7::boolean, pantry.is_frozen),
-        frozen_on = CASE WHEN COALESCE($7::boolean, pantry.is_frozen)
-                         THEN COALESCE($8::date, pantry.frozen_on, CURRENT_DATE) END,
-        thaw_lead_days = COALESCE($9::smallint, pantry.thaw_lead_days),
-        last_updated = CURRENT_TIMESTAMP
-      RETURNING *
-    `, [req.householdId, body.ingredient_id, fields.quantity, fields.unit, fields.expirationDate, fields.isStaple,
-        fields.isFrozen, fields.frozenOn, fields.leadDays]);
-
-    res.status(201).json(result.rows[0]);
+    await client.query('BEGIN');
+    const { row } = await addOrMergeLot(client, req.householdId!, ingredient, fields);
+    await client.query('COMMIT');
+    res.status(201).json(row);
   } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error adding pantry item:', error);
     res.status(500).json({ error: 'Failed to add pantry item' });
+  } finally {
+    await releaseClient(client);
   }
 });
 
@@ -262,7 +526,8 @@ router.post('/:id/thaw', async (req: Request, res: Response) => {
     const expiration = await getExpirationDate(found.rows[0].name, found.rows[0].category);
     const result = await pool.query(
       `UPDATE pantry
-       SET is_frozen = false, frozen_on = NULL, expiration_date = $1, last_updated = CURRENT_TIMESTAMP
+       SET is_frozen = false, storage_location = 'fridge', frozen_on = NULL, expiration_date = $1,
+           last_updated = CURRENT_TIMESTAMP
        WHERE id = $2 AND household_id = $3
        RETURNING *`,
       [expiration, id, req.householdId]
@@ -459,7 +724,8 @@ Rules:
 });
 
 // Update pantry item. quantity/unit/expiration/staple are replaced; frozen
-// fields left out of the body keep their current values.
+// fields, storage_location and lot_note left out of the body keep their
+// current values. Unfreezing a freezer lot moves it to the fridge.
 router.put('/:id', async (req: Request, res: Response) => {
   const id = intInRange(req.params.id, 1, 2147483647);
   if (id === null) return res.status(400).json({ error: 'Invalid ID' });
@@ -473,11 +739,15 @@ router.put('/:id', async (req: Request, res: Response) => {
           frozen_on = CASE WHEN COALESCE($5::boolean, is_frozen)
                            THEN COALESCE($6::date, frozen_on, CURRENT_DATE) END,
           thaw_lead_days = COALESCE($7::smallint, thaw_lead_days),
+          storage_location = COALESCE($10::varchar,
+            CASE WHEN $5::boolean IS FALSE AND storage_location = 'freezer' THEN 'fridge' ELSE storage_location END),
+          lot_note = CASE WHEN $11 THEN $12 ELSE lot_note END,
           last_updated = CURRENT_TIMESTAMP
       WHERE id = $8 AND household_id = $9
       RETURNING *
     `, [fields.quantity, fields.unit, fields.expirationDate, fields.isStaple,
-        fields.isFrozen, fields.frozenOn, fields.leadDays, id, req.householdId]);
+        fields.isFrozen, fields.frozenOn, fields.leadDays, id, req.householdId,
+        fields.storageLocation, fields.lotNoteGiven, fields.lotNote]);
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Pantry item not found' });

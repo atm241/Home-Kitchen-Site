@@ -1,7 +1,8 @@
 import React from 'react';
 import { PantryItem } from '../../types';
 import Icon from '../../components/Icon/Icon';
-import { fetchSuggestedExpiry, formatExpiry, getExpiryStatus, isLowStock } from './pantryUtils';
+import StorageBadge from '../../components/StorageBadge/StorageBadge';
+import { fetchSuggestedExpiry, formatExpiry, getExpiryStatus, isLowStock, storageLocationOf } from './pantryUtils';
 import styles from './Pantry.module.css';
 
 interface Props {
@@ -37,6 +38,7 @@ const PantryItemRow: React.FC<Props> = ({
   onRemove,
 }) => {
   const expiryStatus = getExpiryStatus(item.expiration_date, item.is_frozen);
+  const location = storageLocationOf(item);
 
   return (
     <li className={`${styles.item} ${expiryStatus === 'expired' ? styles.expired : expiryStatus === 'soon' ? styles.expiringSoon : ''}`}>
@@ -44,10 +46,11 @@ const PantryItemRow: React.FC<Props> = ({
         <div className={styles.itemName}>
           <span className={styles.itemNameText}>{item.ingredient_name}</span>
           {item.is_staple && <span className={styles.staple}>Staple</span>}
-          {item.is_frozen && <span className={styles.frozen}>Frozen</span>}
+          {location && <StorageBadge location={location} />}
         </div>
         <div className={styles.itemMeta}>
           <span>{item.quantity} {item.unit}</span>
+          {item.lot_note && <span className={styles.lotNote}>{item.lot_note}</span>}
           {item.is_frozen ? (
             <span className={styles.frozenMeta}>
               {item.frozen_on ? `Frozen ${formatExpiry(item.frozen_on)}` : 'Frozen'}

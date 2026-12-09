@@ -14,7 +14,7 @@ router.get('/export', async (req: Request, res: Response) => {
   const h = req.householdId;
   try {
     const q = async (sql: string) => (await pool.query(sql, [h])).rows;
-    const [household, members, recipes, ingredients, meals, pantry, grocery, cooked, receipts, plan, events, weekly, monthly] = await Promise.all([
+    const [household, members, recipes, ingredients, meals, pantry, grocery, cooked, receipts, plan, events, weekly, monthly, leftovers] = await Promise.all([
       q('SELECT name, kroger_store_name AS store_name, kroger_location_id AS store_location_id, created_at FROM households WHERE id = $1'),
       q('SELECT name, email, created_at FROM users WHERE household_id = $1 ORDER BY id'),
       q(`SELECT id, name, description, source_url, source_platform, source_author, category, servings,
@@ -28,8 +28,8 @@ router.get('/export', async (req: Request, res: Response) => {
          FROM scheduled_meals sm LEFT JOIN recipes r ON r.id = sm.recipe_id
          WHERE sm.household_id = $1 ORDER BY sm.meal_date, sm.id`),
       q(`SELECT i.name, i.category, p.quantity, p.unit, p.expiration_date, p.is_staple,
-                p.is_frozen, p.frozen_on, p.thaw_lead_days
-         FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id WHERE p.household_id = $1 ORDER BY i.name`),
+                p.is_frozen, p.frozen_on, p.thaw_lead_days, p.storage_location, p.lot_note
+         FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id WHERE p.household_id = $1 ORDER BY i.name, p.id`),
       q(`SELECT gl.week_start_date, i.name, gl.quantity, gl.unit, gl.is_purchased
          FROM grocery_list gl JOIN ingredients i ON i.id = gl.ingredient_id
          WHERE gl.household_id = $1 ORDER BY gl.week_start_date, i.name`),
@@ -43,6 +43,10 @@ router.get('/export', async (req: Request, res: Response) => {
          FROM budgets WHERE household_id = $1 ORDER BY week_start_date`),
       q(`SELECT month, budget_amount, calorie_budget, protein_goal, carbs_goal, fat_goal
          FROM monthly_budgets WHERE household_id = $1 ORDER BY month`),
+      q(`SELECT l.name, r.name AS recipe, l.servings_remaining, l.storage_location, l.cooked_on,
+                l.expiration_date, l.notes, l.created_at
+         FROM leftovers l LEFT JOIN recipes r ON r.id = l.recipe_id AND r.household_id = l.household_id
+         WHERE l.household_id = $1 ORDER BY l.cooked_on, l.id`),
     ]);
 
     const byRecipe = new Map<number, unknown[]>();
@@ -59,6 +63,7 @@ router.get('/export', async (req: Request, res: Response) => {
       recipes: recipes.map(({ id, ...r }) => ({ ...r, ingredients: byRecipe.get(id) || [] })),
       meal_plan: meals,
       pantry,
+      leftovers,
       grocery_list: grocery,
       cook_history: cooked,
       receipts,

@@ -1,5 +1,34 @@
 import { pantryApi } from '../../services/api';
+import { PantryItem, StorageLocation } from '../../types';
 import { parseDate } from '../../utils/dateUtils';
+
+export const STORAGE_LOCATIONS: StorageLocation[] = ['fridge', 'freezer', 'pantry'];
+
+/**
+ * Where a lot is kept. Rows saved before storage locations existed only have
+ * the frozen flag, so frozen ones count as the freezer and the rest have no
+ * known location.
+ */
+export const storageLocationOf = (item: Pick<PantryItem, 'storage_location' | 'is_frozen'>): StorageLocation | null =>
+  item.storage_location ?? (item.is_frozen ? 'freezer' : null);
+
+/**
+ * Whether adding stock should start a separate lot instead of topping up an
+ * existing one: the ingredient is already on hand, but nowhere with the same
+ * location and expiry (e.g. a frozen pack when the fridge already has some).
+ */
+export const needsNewLot = (
+  existing: PantryItem[],
+  ingredientId: number,
+  location: StorageLocation,
+  expirationDate: string,
+): boolean => {
+  const lots = existing.filter((item) => item.ingredient_id === ingredientId);
+  if (lots.length === 0) return false;
+  return !lots.some(
+    (lot) => storageLocationOf(lot) === location && (lot.expiration_date || '') === expirationDate,
+  );
+};
 
 // Shelf life comes from the server's shelf_life reference table, which matches
 // on the ingredient name first (parmesan keeps far longer than milk) and falls
@@ -66,8 +95,11 @@ export interface NewPantryItem {
   category: string;
   is_staple: boolean;
   expiration_date: string;
+  /** Kept in step with storage_location: true exactly when it's the freezer. */
   is_frozen: boolean;
   thaw_lead_days: number;
+  storage_location: StorageLocation;
+  lot_note: string;
 }
 
 export const EMPTY_ITEM: NewPantryItem = {
@@ -79,6 +111,8 @@ export const EMPTY_ITEM: NewPantryItem = {
   expiration_date: '',
   is_frozen: false,
   thaw_lead_days: 1,
+  storage_location: 'pantry',
+  lot_note: '',
 };
 
 /**
@@ -112,6 +146,13 @@ export const draftFromBarcode = async (code: string): Promise<{ draft: AddItemDr
       expiryWasSuggested: !!autoExpiry,
     },
   };
+};
+
+/** Whole days from today until a calendar date (negative once it's past). */
+export const daysUntil = (iso: string): number => {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((parseDate(iso).getTime() - today.getTime()) / 86400000);
 };
 
 // Staples below this quantity show as running low.

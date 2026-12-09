@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
 import { pantryApi, ingredientsApi, groceryApi, UseItUpResult } from '../../services/api';
-import { PantryItem, Ingredient } from '../../types';
+import { PantryItem, Ingredient, StorageLocation } from '../../types';
 import { getWeekStartDate } from '../../utils/dateUtils';
 import Icon from '../../components/Icon/Icon';
-import { EMPTY_DRAFT, draftFromBarcode, isLowStock } from './pantryUtils';
+import { STORAGE_LABEL } from '../../components/StorageBadge/StorageBadge';
+import { EMPTY_DRAFT, STORAGE_LOCATIONS, draftFromBarcode, isLowStock, storageLocationOf } from './pantryUtils';
 import { PantryAddForm, PantryEditModal } from './PantryItemFormModal';
 import PantryItemRow from './PantryItemRow';
 import ReceiptScanModal from './ReceiptScanModal';
 import UseItUpSection from './UseItUpSection';
+import LeftoversSection from './LeftoversSection';
 import PantryRecommendations from './PantryRecommendations';
 import styles from './Pantry.module.css';
 
@@ -25,7 +27,7 @@ const Pantry: React.FC = () => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [addDraft, setAddDraft] = useState(EMPTY_DRAFT);
   const [editingItem, setEditingItem] = useState<PantryItem | null>(null);
-  const [frozenOnly, setFrozenOnly] = useState(false);
+  const [locationFilter, setLocationFilter] = useState<StorageLocation | null>(null);
   const [itemQuery, setItemQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [lowStockMenuId, setLowStockMenuId] = useState<number | null>(null);
@@ -216,16 +218,24 @@ const Pantry: React.FC = () => {
     return pantryItems
       .filter(item => !q || item.ingredient_name.toLowerCase().includes(q))
       .filter(item => !activeCategory || (item.category || 'Other') === activeCategory)
-      .filter(item => !frozenOnly || item.is_frozen)
+      .filter(item => !locationFilter || storageLocationOf(item) === locationFilter)
       .reduce((acc, item) => {
         const category = item.category || 'Other';
         (acc[category] = acc[category] || []).push(item);
         return acc;
       }, {} as Record<string, PantryItem[]>);
-  }, [pantryItems, itemQuery, activeCategory, frozenOnly]);
+  }, [pantryItems, itemQuery, activeCategory, locationFilter]);
 
   const lowStaples = pantryItems.filter(item => item.is_staple && isLowStock(item.quantity));
-  const frozenCount = pantryItems.filter(item => item.is_frozen).length;
+  const locationCounts = useMemo(() => {
+    const counts: Record<StorageLocation, number> = { fridge: 0, freezer: 0, pantry: 0 };
+    for (const item of pantryItems) {
+      const location = storageLocationOf(item);
+      if (location) counts[location] += 1;
+    }
+    return counts;
+  }, [pantryItems]);
+  const hasLocations = STORAGE_LOCATIONS.some(location => locationCounts[location] > 0);
 
   if (loading) {
     return <div className={styles.loading}>Loading pantry...</div>;
@@ -289,8 +299,11 @@ const Pantry: React.FC = () => {
         </section>
       )}
 
+      <LeftoversSection onError={showError} />
+
       {showAddForm && (
         <PantryAddForm
+          pantryItems={pantryItems}
           draft={addDraft}
           setDraft={setAddDraft}
           ingredients={ingredients}
@@ -338,7 +351,28 @@ const Pantry: React.FC = () => {
                 aria-label="Search pantry"
               />
             </div>
-            {(categories.length > 1 || frozenCount > 0) && (
+            {hasLocations && (
+              <div className={styles.categoryChips} role="group" aria-label="Storage location">
+                <button
+                  className={`chip ${locationFilter === null ? 'chip-active' : ''}`}
+                  onClick={() => setLocationFilter(null)}
+                  aria-pressed={locationFilter === null}
+                >
+                  All
+                </button>
+                {STORAGE_LOCATIONS.map(location => (
+                  <button
+                    key={location}
+                    className={`chip ${locationFilter === location ? 'chip-active' : ''}`}
+                    onClick={() => setLocationFilter(locationFilter === location ? null : location)}
+                    aria-pressed={locationFilter === location}
+                  >
+                    {STORAGE_LABEL[location]} ({locationCounts[location]})
+                  </button>
+                ))}
+              </div>
+            )}
+            {categories.length > 1 && (
               <div className={styles.categoryChips} role="group" aria-label="Categories">
                 <button
                   className={`chip ${activeCategory === null ? 'chip-active' : ''}`}
@@ -357,15 +391,6 @@ const Pantry: React.FC = () => {
                     {c}
                   </button>
                 ))}
-                {frozenCount > 0 && (
-                  <button
-                    className={`chip ${frozenOnly ? 'chip-active' : ''}`}
-                    onClick={() => setFrozenOnly(!frozenOnly)}
-                    aria-pressed={frozenOnly}
-                  >
-                    Frozen ({frozenCount})
-                  </button>
-                )}
               </div>
             )}
           </div>

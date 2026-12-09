@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
-import { recipesApi, pantryApi, groceryApi, cookHistoryApi, PantryCoverage } from '../../services/api';
+import { recipesApi, groceryApi, PantryCoverage } from '../../services/api';
 import Icon from '../../components/Icon/Icon';
+import CookCompleteDialog from '../../components/CookCompleteDialog/CookCompleteDialog';
 import { PLATFORM_LABEL, authorLabel, isVideoPlatform } from '../../components/RecipeCard/sourceLabel';
 import { DifficultyLevel, Recipe } from '../../types';
 import { DIETARY_TAGS } from '../../types';
@@ -20,7 +21,7 @@ const RecipeDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const location = useLocation();
-  const importState = location.state as { justImported?: boolean; duplicate?: boolean } | null;
+  const importState = location.state as { justImported?: boolean; duplicate?: boolean; cookLogged?: string } | null;
   const [showImportBanner, setShowImportBanner] = useState(!!importState?.justImported);
   const [coverage, setCoverage] = useState<PantryCoverage | null>(null);
   const [recipe, setRecipe] = useState<Recipe | null>(null);
@@ -53,18 +54,8 @@ const RecipeDetail: React.FC = () => {
     personal_notes: '', ingredients: [],
   });
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-  const [cookPlan, setCookPlan] = useState<Array<{
-    pantryId: number;
-    name: string;
-    pantryQty: number;
-    pantryUnit: string | null;
-    pantryIsStaple: boolean;
-    useQty: number;
-    recipeUnit: string | null;
-    deduct: string;
-    include: boolean;
-  }> | null>(null);
-  const [applyingCook, setApplyingCook] = useState(false);
+  /** Servings being logged while the "Made it" dialog is open. */
+  const [cookingServings, setCookingServings] = useState<number | null>(null);
   const [uploadingEditPhoto, setUploadingEditPhoto] = useState(false);
   const editPhotoInputRef = useRef<HTMLInputElement>(null);
 
@@ -108,6 +99,15 @@ const RecipeDetail: React.FC = () => {
     }
   };
 
+  // Finishing in cook mode logs the cook there and lands back here with the result.
+  const cookLoggedMessage = importState?.cookLogged;
+  useEffect(() => {
+    if (!cookLoggedMessage) return;
+    setNotification({ type: 'success', message: cookLoggedMessage });
+    const timer = setTimeout(() => setNotification(null), 4000);
+    return () => clearTimeout(timer);
+  }, [cookLoggedMessage]);
+
   const showNotification = (type: 'success' | 'error', message: string) => {
     setNotification({ type, message });
     setTimeout(() => setNotification(null), 4000);
@@ -133,112 +133,15 @@ const RecipeDetail: React.FC = () => {
     }
   };
 
-  const handleMarkAsCooked = async () => {
-    if (!recipe || !servingsCooked) {
-      showNotification('error', 'Please enter the number of servings you cooked');
-      return;
-    }
-    const servings = parseFloat(servingsCooked);
-    if (servings <= 0) {
+  // An empty box means the recipe's own yield.
+  const handleMarkAsCooked = () => {
+    if (!recipe) return;
+    const servings = servingsCooked ? parseFloat(servingsCooked) : recipe.servings || 1;
+    if (!Number.isFinite(servings) || servings <= 0) {
       showNotification('error', 'Servings must be greater than 0');
       return;
     }
-    try {
-      const pantryResponse = await pantryApi.getAll();
-      const pantryItems = pantryResponse.data;
-      const cookScale = servings / (recipe.servings || 1);
-
-      // Recipe ingredients rarely share an id with pantry items (imports
-      // create their own ingredient rows), so fall back to name matching:
-      // exact first, then containment ("Black Beans" ⊂ "can black beans").
-      const norm = (s: string) => s.toLowerCase().trim();
-      const findPantryMatch = (ing: { ingredient_id?: number; name: string }) =>
-        pantryItems.find(p => p.ingredient_id === ing.ingredient_id) ||
-        pantryItems.find(p => norm(p.ingredient_name) === norm(ing.name)) ||
-        pantryItems.find(p => {
-          const pn = norm(p.ingredient_name);
-          const rn = norm(ing.name);
-          return pn.length > 2 && rn.length > 2 && (rn.includes(pn) || pn.includes(rn));
-        });
-
-      const matchedPantryIds = new Set<number>();
-      const plan = (recipe.ingredients || [])
-        .filter(ing => ing.quantity)
-        .map(ing => {
-          const pantryItem = findPantryMatch(ing);
-          if (!pantryItem || matchedPantryIds.has(pantryItem.id)) return null;
-          matchedPantryIds.add(pantryItem.id);
-          const useQty = Math.round(ing.quantity! * cookScale * 100) / 100;
-          return {
-            pantryId: pantryItem.id,
-            name: ing.name,
-            pantryQty: pantryItem.quantity || 0,
-            pantryUnit: pantryItem.unit || null,
-            pantryIsStaple: pantryItem.is_staple || false,
-            useQty,
-            recipeUnit: ing.unit || null,
-            deduct: String(Math.min(useQty, pantryItem.quantity || 0)),
-            include: true,
-          };
-        })
-        .filter((row): row is NonNullable<typeof row> => row !== null);
-
-      if (plan.length === 0) {
-        // Nothing in the pantry matches this recipe — just log the cook
-        await cookHistoryApi.log({ recipe_id: recipe.id, recipe_name: recipe.name, servings_cooked: servings });
-        showNotification('success', 'Cook logged! No matching pantry items to deduct.');
-        setServingsCooked('');
-        return;
-      }
-
-      setCookPlan(plan);
-    } catch (error) {
-      console.error('Error preparing cook deduction:', error);
-      showNotification('error', 'Failed to load pantry for deduction');
-    }
-  };
-
-  const handleConfirmCook = async () => {
-    if (!recipe || !cookPlan) return;
-    const servings = parseFloat(servingsCooked);
-    try {
-      setApplyingCook(true);
-      for (const row of cookPlan) {
-        if (!row.include) continue;
-        const deduct = parseFloat(row.deduct);
-        if (isNaN(deduct) || deduct <= 0) continue;
-        const newQuantity = row.pantryQty - deduct;
-        if (newQuantity <= 0) {
-          await pantryApi.remove(row.pantryId);
-        } else {
-          await pantryApi.update(row.pantryId, {
-            quantity: newQuantity,
-            unit: row.pantryUnit || undefined,
-            is_staple: row.pantryIsStaple,
-          });
-        }
-      }
-
-      await cookHistoryApi.log({
-        recipe_id: recipe.id,
-        recipe_name: recipe.name,
-        servings_cooked: servings,
-      });
-
-      const deductedCount = cookPlan.filter(r => r.include && parseFloat(r.deduct) > 0).length;
-      showNotification('success', `Recipe marked as cooked! ${deductedCount} pantry item${deductedCount === 1 ? '' : 's'} updated.`);
-      setCookPlan(null);
-      setServingsCooked('');
-    } catch (error) {
-      console.error('Error marking recipe as cooked:', error);
-      showNotification('error', 'Failed to update pantry');
-    } finally {
-      setApplyingCook(false);
-    }
-  };
-
-  const updateCookPlanRow = (index: number, changes: Partial<{ deduct: string; include: boolean }>) => {
-    setCookPlan(prev => prev ? prev.map((row, i) => i === index ? { ...row, ...changes } : row) : prev);
+    setCookingServings(servings);
   };
 
   const handleStartEdit = () => {
@@ -766,63 +669,26 @@ const RecipeDetail: React.FC = () => {
                 placeholder={`${recipe.servings || 1} servings`}
                 className={styles.servingsInput}
                 aria-label="Servings cooked" />
-              <button onClick={handleMarkAsCooked} className="btn btn-secondary">Mark as cooked</button>
+              <button onClick={handleMarkAsCooked} className="btn btn-secondary">Mark as made</button>
             </div>
           </section>
         </div>
       </div>
 
-      {cookPlan && (
-        <div className={styles.modal} onClick={() => setCookPlan(null)}>
-          <div className={`${styles.modalContent} ${styles.cookModalContent}`} onClick={e => e.stopPropagation()}>
-            <h2>Update Pantry</h2>
-            <p className={styles.cookModalHint}>
-              Here's what this cook will use. Adjust the amounts to match what you actually have left, or uncheck items you don't want deducted.
-            </p>
-            <div className={styles.cookModalRows}>
-              {cookPlan.map((row, idx) => {
-                const unitsDiffer = row.recipeUnit && row.pantryUnit &&
-                  row.recipeUnit.toLowerCase() !== row.pantryUnit.toLowerCase();
-                return (
-                  <div key={row.pantryId} className={`${styles.cookModalRow} ${!row.include ? styles.cookModalRowExcluded : ''}`}>
-                    <input
-                      type="checkbox"
-                      checked={row.include}
-                      onChange={e => updateCookPlanRow(idx, { include: e.target.checked })}
-                    />
-                    <div className={styles.cookModalRowInfo}>
-                      <span className={styles.cookModalRowName}>{row.name}</span>
-                      <span className={styles.cookModalRowDetail}>
-                        Have: {row.pantryQty} {row.pantryUnit || ''} · Recipe uses: {row.useQty} {row.recipeUnit || ''}
-                        {unitsDiffer && <span className={styles.cookModalUnitWarning}> ⚠️ units differ — check the amount</span>}
-                      </span>
-                    </div>
-                    <div className={styles.cookModalDeduct}>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={row.deduct}
-                        disabled={!row.include}
-                        onChange={e => updateCookPlanRow(idx, { deduct: e.target.value })}
-                        className={styles.cookModalDeductInput}
-                      />
-                      <span className={styles.cookModalDeductUnit}>{row.pantryUnit || ''} used</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <div className={styles.modalActions}>
-              <button className={styles.cancelButton} onClick={() => setCookPlan(null)} disabled={applyingCook}>
-                Cancel
-              </button>
-              <button className={styles.saveButton} onClick={handleConfirmCook} disabled={applyingCook}>
-                {applyingCook ? 'Updating...' : 'Confirm & Log Cook'}
-              </button>
-            </div>
-          </div>
-        </div>
+      {cookingServings !== null && (
+        <CookCompleteDialog
+          recipe={recipe}
+          servingsCooked={cookingServings}
+          onClose={() => setCookingServings(null)}
+          onLogged={(message) => {
+            setCookingServings(null);
+            setServingsCooked('');
+            showNotification('success', message);
+            recipesApi.pantryMatch()
+              .then(r => setCoverage(r.data[recipe.id] || null))
+              .catch(() => {});
+          }}
+        />
       )}
     </div>
   );

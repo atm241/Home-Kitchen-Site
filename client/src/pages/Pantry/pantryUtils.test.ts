@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getExpiryStatus, isLowStock, thawLeadLabel, THAW_LEAD_OPTIONS } from './pantryUtils';
+import type { PantryItem } from '../../types';
+import {
+  daysUntil,
+  getExpiryStatus,
+  isLowStock,
+  needsNewLot,
+  storageLocationOf,
+  thawLeadLabel,
+  THAW_LEAD_OPTIONS,
+} from './pantryUtils';
 
 vi.mock('../../services/api', () => ({ pantryApi: {} }));
 
@@ -55,5 +64,34 @@ describe('isLowStock', () => {
     expect(isLowStock(undefined)).toBe(true);
     expect(isLowStock(4.9)).toBe(true);
     expect(isLowStock(5)).toBe(false);
+  });
+});
+
+describe('storage locations and lots', () => {
+  const lot = (extra: Partial<PantryItem>): PantryItem =>
+    ({ id: 1, ingredient_id: 11, ingredient_name: 'Chicken', is_staple: false, ...extra });
+
+  it('reads an older frozen row as the freezer, and an older unfrozen one as unknown', () => {
+    expect(storageLocationOf({ storage_location: 'fridge', is_frozen: false })).toBe('fridge');
+    expect(storageLocationOf({ is_frozen: true })).toBe('freezer');
+    expect(storageLocationOf({ is_frozen: false })).toBeNull();
+  });
+
+  it('starts a new lot only when the ingredient is on hand somewhere else', () => {
+    const fridge = lot({ storage_location: 'fridge', expiration_date: '2026-12-10' });
+    expect(needsNewLot([], 11, 'fridge', '')).toBe(false);
+    expect(needsNewLot([fridge], 99, 'freezer', '')).toBe(false);
+    expect(needsNewLot([fridge], 11, 'fridge', '2026-12-10')).toBe(false);
+    expect(needsNewLot([fridge], 11, 'freezer', '')).toBe(true);
+    expect(needsNewLot([fridge], 11, 'fridge', '2026-12-20')).toBe(true);
+  });
+
+  it('counts whole days to a date', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 8, 23, 30, 0));
+    expect(daysUntil('2026-12-08')).toBe(0);
+    expect(daysUntil('2026-12-09')).toBe(1);
+    expect(daysUntil('2026-12-07')).toBe(-1);
+    vi.useRealTimers();
   });
 });

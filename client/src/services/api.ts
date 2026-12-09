@@ -12,6 +12,9 @@ import type {
   GroceryPrice,
   MealPortion,
   CookHistoryEntry,
+  LeftoverItem,
+  LeftoverLocation,
+  StorageLocation,
 } from '../types';
 import { clearApiCache } from '../utils/apiCache';
 
@@ -242,11 +245,34 @@ export interface ThawReminder {
   thaw_lead_days: number;
 }
 
+export interface NewLeftoverInput {
+  recipe_id?: number | null;
+  name: string;
+  servings_remaining: number;
+  storage_location?: LeftoverLocation;
+  expiration_date?: string | null;
+  notes?: string;
+}
+
+export interface LeftoverUpdate {
+  servings_remaining?: number;
+  storage_location?: LeftoverLocation;
+  expiration_date?: string | null;
+  notes?: string;
+}
+
+/** What the server returns when an update leaves no servings and it removes the leftover. */
+export interface DeletedLeftover {
+  deleted: true;
+  id: number;
+}
+
 // Pantry
 export const pantryApi = {
   getAll: () => api.get<PantryItem[]>('/pantry'),
   getStaples: () => api.get<PantryItem[]>('/pantry/staples'),
-  add: (item: Partial<PantryItem>) => api.post<PantryItem>('/pantry', item),
+  /** Adds stock. Same-ingredient stock merges into an existing lot unless create_new_lot is set. */
+  add: (item: Partial<PantryItem> & { create_new_lot?: boolean }) => api.post<PantryItem>('/pantry', item),
   update: (id: number, item: Partial<PantryItem>) => api.put<PantryItem>(`/pantry/${id}`, item),
   remove: (id: number) => api.delete(`/pantry/${id}`),
   /** Move a frozen item to the fridge (clears the frozen flag, sets a fridge expiry). */
@@ -266,6 +292,11 @@ export const pantryApi = {
       params: { name, category },
     }),
   lookupBarcode: (code: string) => api.get<BarcodeProduct>(`/pantry/barcode/${code}`),
+  getLeftovers: () => api.get<LeftoverItem[]>('/pantry/leftovers'),
+  addLeftover: (data: NewLeftoverInput) => api.post<LeftoverItem>('/pantry/leftovers', data),
+  updateLeftover: (id: number, data: LeftoverUpdate) =>
+    api.patch<LeftoverItem | DeletedLeftover>(`/pantry/leftovers/${id}`, data),
+  deleteLeftover: (id: number) => api.delete(`/pantry/leftovers/${id}`),
 };
 
 // Scheduled Meals
@@ -407,11 +438,66 @@ export const recommendationsApi = {
 };
 
 // Cook History
+export interface DeductionPreviewItem {
+  ingredient_id: number;
+  ingredient_name: string;
+  required_quantity: number | null;
+  required_unit: string | null;
+  matched_lot: {
+    pantry_id: number;
+    ingredient_name: string;
+    storage_location: StorageLocation;
+    quantity: number | null;
+    unit: string | null;
+    is_staple: boolean;
+    expiration_date: string | null;
+  } | null;
+  /** Amount to take off the lot, in deduct_unit. Null when the units can't be converted. */
+  suggested_deduct: number | null;
+  deduct_unit: string | null;
+  selected_by_default: boolean;
+  convertible: boolean;
+}
+
+export interface DeductionPreview {
+  recipe_id: number;
+  recipe_name: string;
+  recipe_servings: number;
+  servings_cooked: number;
+  items: DeductionPreviewItem[];
+}
+
+export interface CookDeductionInput {
+  pantry_id: number;
+  deduct_quantity?: number | null;
+  /** Used the whole lot: remove it rather than subtracting. */
+  remove_lot?: boolean;
+}
+
+export interface CookLeftoverInput {
+  servings: number;
+  storage_location?: LeftoverLocation;
+  expiration_date?: string | null;
+  notes?: string;
+}
+
+export interface CookLogInput {
+  recipe_id?: number;
+  recipe_name: string;
+  servings_cooked?: number;
+  /** Pantry lots to take down, applied with the log in one request. */
+  deductions?: CookDeductionInput[];
+  /** Save what's left over as a leftover. */
+  leftover?: CookLeftoverInput;
+}
+
 export const cookHistoryApi = {
   getAll: (limit?: number) =>
     api.get<CookHistoryEntry[]>('/cook-history', limit ? { params: { limit } } : undefined),
-  log: (entry: { recipe_id?: number; recipe_name: string; servings_cooked?: number }) =>
-    api.post<CookHistoryEntry>('/cook-history', entry),
+  /** What cooking this recipe would take out of the pantry, without changing anything. */
+  previewDeduction: (recipeId: number, servingsCooked?: number) =>
+    api.post<DeductionPreview>('/cook-history/preview-deduction', { recipe_id: recipeId, servings_cooked: servingsCooked }),
+  log: (entry: CookLogInput) => api.post<CookHistoryEntry>('/cook-history', entry),
   delete: (id: number) => api.delete(`/cook-history/${id}`),
 };
 

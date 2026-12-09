@@ -1,13 +1,17 @@
 import React, { useState } from 'react';
 import { ingredientsApi, pantryApi } from '../../services/api';
-import { Ingredient, PantryItem } from '../../types';
+import { Ingredient, PantryItem, StorageLocation } from '../../types';
+import { STORAGE_LABEL } from '../../components/StorageBadge/StorageBadge';
 import {
   AddItemDraft,
   CATEGORY_OPTIONS,
   EMPTY_DRAFT,
+  STORAGE_LOCATIONS,
   THAW_LEAD_OPTIONS,
   UNIT_OPTIONS,
   fetchSuggestedExpiry,
+  needsNewLot,
+  storageLocationOf,
   thawLeadLabel,
 } from './pantryUtils';
 import styles from './Pantry.module.css';
@@ -24,6 +28,46 @@ const ThawLeadOptions = () => (
   <>{THAW_LEAD_OPTIONS.map((days) => <option key={days} value={days}>{thawLeadLabel(days)}</option>)}</>
 );
 
+/** Fridge / Freezer / Pantry, as one row of radio pills. */
+const StorageLocationPicker: React.FC<{
+  name: string;
+  value: StorageLocation | null;
+  onChange: (location: StorageLocation) => void;
+}> = ({ name, value, onChange }) => (
+  <fieldset className={styles.locationPicker}>
+    <legend>Stored in</legend>
+    <div className={styles.locationOptions}>
+      {STORAGE_LOCATIONS.map((location) => (
+        <label key={location} className={`${styles.locationOption} ${value === location ? styles.locationOptionActive : ''}`}>
+          <input
+            type="radio"
+            name={name}
+            value={location}
+            checked={value === location}
+            onChange={() => onChange(location)}
+          />
+          {STORAGE_LABEL[location]}
+        </label>
+      ))}
+    </div>
+  </fieldset>
+);
+
+const LotNoteInput: React.FC<{ id: string; value: string; onChange: (value: string) => void }> = ({ id, value, onChange }) => (
+  <div className={styles.formGroup}>
+    <label htmlFor={id}>Lot note (optional)</label>
+    <input
+      type="text"
+      id={id}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder="e.g., opened, Costco pack"
+      maxLength={60}
+      className={styles.input}
+    />
+  </div>
+);
+
 interface SharedProps {
   /** Known ingredients, to reuse an existing one by name rather than create a duplicate. */
   ingredients: Ingredient[];
@@ -33,14 +77,18 @@ interface SharedProps {
 }
 
 interface AddFormProps extends SharedProps {
+  /** What's on hand already, to tell a new lot from more of an existing one. */
+  pantryItems: PantryItem[];
   draft: AddItemDraft;
   setDraft: React.Dispatch<React.SetStateAction<AddItemDraft>>;
 }
 
 /** Inline "Add an item" card. Its draft is owned by the page so a barcode scan can fill it in. */
-export const PantryAddForm: React.FC<AddFormProps> = ({ draft, setDraft, ingredients, reloadIngredients, onSaved, onError }) => {
+export const PantryAddForm: React.FC<AddFormProps> = ({ pantryItems, draft, setDraft, ingredients, reloadIngredients, onSaved, onError }) => {
   const { item: newItem, expiryWasSuggested } = draft;
   const setNewItem = (item: AddItemDraft['item']) => setDraft((prev) => ({ ...prev, item }));
+  const setLocation = (location: StorageLocation) =>
+    setNewItem({ ...newItem, storage_location: location, is_frozen: location === 'freezer' });
 
   const suggestExpiryFor = async (name: string, category: string) => {
     if (newItem.expiration_date && !expiryWasSuggested) return;
@@ -65,14 +113,18 @@ export const PantryAddForm: React.FC<AddFormProps> = ({ draft, setDraft, ingredi
         await reloadIngredients();
       }
 
+      const expirationDate = (!newItem.is_frozen && newItem.expiration_date) || '';
       await pantryApi.add({
         ingredient_id: ingredient.id,
         quantity: parseFloat(newItem.quantity),
         unit: newItem.unit,
         is_staple: newItem.is_staple,
-        expiration_date: (!newItem.is_frozen && newItem.expiration_date) || undefined,
+        expiration_date: expirationDate || undefined,
         is_frozen: newItem.is_frozen,
         thaw_lead_days: newItem.thaw_lead_days,
+        storage_location: newItem.storage_location,
+        lot_note: newItem.lot_note.trim() || undefined,
+        ...(needsNewLot(pantryItems, ingredient.id, newItem.storage_location, expirationDate) && { create_new_lot: true }),
       });
 
       setDraft(EMPTY_DRAFT);
@@ -144,6 +196,14 @@ export const PantryAddForm: React.FC<AddFormProps> = ({ draft, setDraft, ingredi
           </div>
         </div>
         <div className={styles.formRow}>
+          <StorageLocationPicker name="storage_location" value={newItem.storage_location} onChange={setLocation} />
+          <LotNoteInput
+            id="lot_note"
+            value={newItem.lot_note}
+            onChange={(lot_note) => setNewItem({ ...newItem, lot_note })}
+          />
+        </div>
+        <div className={styles.formRow}>
           <div className={styles.formGroup}>
             <label className={styles.checkboxLabel}>
               <input
@@ -153,15 +213,6 @@ export const PantryAddForm: React.FC<AddFormProps> = ({ draft, setDraft, ingredi
                 className={styles.checkbox}
               />
               <span>Mark as staple (always keep in stock)</span>
-            </label>
-            <label className={styles.checkboxLabel}>
-              <input
-                type="checkbox"
-                checked={newItem.is_frozen}
-                onChange={(e) => setNewItem({ ...newItem, is_frozen: e.target.checked })}
-                className={styles.checkbox}
-              />
-              <span>In the freezer</span>
             </label>
           </div>
           {newItem.is_frozen ? (
@@ -212,6 +263,7 @@ interface EditModalProps extends SharedProps {
 /** "Edit item" modal. Mount it with a key per item so it starts from that item's values. */
 export const PantryEditModal: React.FC<EditModalProps> = ({ item, ingredients, reloadIngredients, onSaved, onError, onClose }) => {
   const [editingItem, setEditingItem] = useState(item);
+  const location = storageLocationOf(editingItem);
 
   const handleSave = async () => {
     try {
@@ -234,8 +286,10 @@ export const PantryEditModal: React.FC<EditModalProps> = ({ item, ingredients, r
         unit: editingItem.unit,
         is_staple: editingItem.is_staple,
         expiration_date: editingItem.expiration_date || undefined,
-        is_frozen: Boolean(editingItem.is_frozen),
+        is_frozen: location === 'freezer',
         thaw_lead_days: editingItem.thaw_lead_days ?? 1,
+        ...(location && { storage_location: location }),
+        lot_note: editingItem.lot_note?.trim() || null,
       });
       onSaved();
     } catch (error) {
@@ -306,17 +360,18 @@ export const PantryEditModal: React.FC<EditModalProps> = ({ item, ingredients, r
               />
               <span>Mark as staple</span>
             </label>
-            <label className={styles.checkboxLabel}>
-              <input
-                type="checkbox"
-                checked={Boolean(editingItem.is_frozen)}
-                onChange={(e) => setEditingItem({ ...editingItem, is_frozen: e.target.checked })}
-                className={styles.checkbox}
-              />
-              <span>In the freezer</span>
-            </label>
           </div>
-          {editingItem.is_frozen && (
+          <StorageLocationPicker
+            name="edit_storage_location"
+            value={location}
+            onChange={(next) => setEditingItem({ ...editingItem, storage_location: next, is_frozen: next === 'freezer' })}
+          />
+          <LotNoteInput
+            id="edit_lot_note"
+            value={editingItem.lot_note || ''}
+            onChange={(lot_note) => setEditingItem({ ...editingItem, lot_note })}
+          />
+          {location === 'freezer' && (
             <div className={styles.formGroup}>
               <label htmlFor="edit_thaw_lead_days">Remind me to thaw</label>
               <select
