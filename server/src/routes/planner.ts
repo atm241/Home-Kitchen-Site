@@ -4,7 +4,7 @@ import { receiptSpend } from './budget';
 import { syncPlanGroceryList } from '../services/planGrocery';
 import {
   PlannerGoals, PlanMeal, Slot, SLOTS,
-  loadContext, generatePlan, alternatives, summarize, recipeCard, addDays, weekStart, sortMeals, PlannerContext,
+  loadContext, generatePlan, alternatives, summarize, recipeCard, addDays, weekStart, sortMeals, withReasons, PlannerContext,
 } from '../services/mealPlanner';
 
 const router = express.Router();
@@ -196,7 +196,7 @@ router.post('/evaluate', async (req: Request, res: Response) => {
   try {
     const goals = parseGoals(req.body.goals);
     const ctx = await contextFor(req.householdId!, goals);
-    const meals = sortMeals(parseMeals(req.body.meals, goals).filter((m) => ctx.recipes.has(m.recipe_id)));
+    const meals = withReasons(sortMeals(parseMeals(req.body.meals, goals).filter((m) => ctx.recipes.has(m.recipe_id))), goals, ctx);
     res.json({ meals, recipes: cards(meals, ctx), summary: summarize(meals, goals, ctx) });
   } catch (error) {
     console.error('Error evaluating meal plan:', error);

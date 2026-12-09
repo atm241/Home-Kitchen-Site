@@ -579,6 +579,8 @@ export interface PlanMeal {
   servings: number;
   pinned?: boolean;
   existing_id?: number;
+  /** Up to 2 short, display-only explanations, e.g. "Uses expiring spinach", "Shares cilantro", "On sale". */
+  reasons?: string[];
 }
 
 export interface PlanRecipeCard {
@@ -621,6 +623,14 @@ export interface PlanSummary {
   unpriced_ingredients: number;
   /** A guess for the unpriced ingredients, at the median known product price. */
   estimated_unpriced_cost?: number;
+  /** Pantry items close to expiry that the plan uses up. */
+  expiring_items_used?: string[];
+  /** Fresh ingredients bought once and shared across several meals. */
+  shared_perishables?: string[];
+  /** Dollar value of what the plan draws from the pantry instead of buying. */
+  pantry_savings_estimate?: number;
+  /** Where ingredient prices came from. */
+  price_source?: 'store' | 'receipt' | 'mixed' | 'none';
   used_goals: { calories: number | null; protein: number | null; fiber: number | null; carbs: number | null; fat: number | null };
 }
 
