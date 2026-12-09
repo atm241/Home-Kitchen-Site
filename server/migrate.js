@@ -58,10 +58,20 @@ async function main() {
 
     for (const file of pending) {
       process.stdout.write(`→ ${file} ... `);
-      // Multi-statement query strings run in an implicit transaction, so a
-      // failure rolls the whole file back.
-      await client.query(fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
-      await client.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [file]);
+      // The file and its schema_migrations row commit together: a crash in
+      // between can't leave a migration applied but unrecorded (it would run
+      // again next time) or recorded but not applied. This rules out
+      // statements that can't run in a transaction, like CREATE INDEX
+      // CONCURRENTLY, and a migration file must not BEGIN/COMMIT itself.
+      await client.query('BEGIN');
+      try {
+        await client.query(fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
+        await client.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [file]);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
       console.log('ok');
     }
     console.log(`✅ Applied ${pending.length} migration(s)`);

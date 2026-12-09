@@ -14,6 +14,7 @@ import { reserveAiCall } from '../services/aiQuota';
 import { cleanText } from '../utils/cleanText';
 import { BUDGET_STAPLES, STAPLES_DESCRIPTION } from '../data/budgetStaples';
 import { triggerPricePrefetch } from '../services/pricePrefetch';
+import { detectImageType } from '../utils/imageMagic';
 
 const router = express.Router();
 
@@ -23,6 +24,22 @@ const ALLOWED_IMAGE_TYPES: Record<string, string> = {
   'image/gif': 'gif',
   'image/webp': 'webp',
 };
+
+// Uploaded photos live on disk, not in the database, so a recipe that's
+// deleted or given a new photo would leave its old file behind forever.
+// Another recipe can share the same file (a shared link imported into a
+// second household), so only delete it once nothing points at it.
+async function deleteUploadIfUnused(imageUrl: string | null | undefined): Promise<void> {
+  if (!imageUrl || !imageUrl.startsWith('/uploads/')) return;
+  try {
+    const inUse = await pool.query('SELECT 1 FROM recipes WHERE image_url = $1 LIMIT 1', [imageUrl]);
+    if (inUse.rows.length > 0) return;
+    // basename() keeps a stored path from pointing outside the uploads folder.
+    await fs.promises.unlink(path.join(UPLOADS_DIR, path.basename(imageUrl))).catch(() => {});
+  } catch (error) {
+    console.error('Error cleaning up unused upload:', error);
+  }
+}
 
 // Upload a recipe photo (base64 JSON body). Saves to the uploads dir and
 // returns a root-relative path to store in recipes.image_url.
@@ -38,10 +55,7 @@ router.post('/upload-image', async (req: Request, res: Response) => {
     if (!image || typeof image !== 'string') {
       return res.status(400).json({ error: 'Image data is required' });
     }
-    const ext = typeof mediaType === 'string' && Object.prototype.hasOwnProperty.call(ALLOWED_IMAGE_TYPES, mediaType)
-      ? ALLOWED_IMAGE_TYPES[mediaType]
-      : null;
-    if (!ext) {
+    if (typeof mediaType !== 'string' || !Object.prototype.hasOwnProperty.call(ALLOWED_IMAGE_TYPES, mediaType)) {
       return res.status(400).json({ error: 'Unsupported image type' });
     }
 
@@ -50,8 +64,14 @@ router.post('/upload-image', async (req: Request, res: Response) => {
     if (buffer.length > 10 * 1024 * 1024) {
       return res.status(400).json({ error: 'Image too large (max 10MB)' });
     }
+    // The declared type is only a claim; an SVG or HTML page sent as
+    // image/jpeg must not end up served from /uploads.
+    const kind = detectImageType(buffer);
+    if (!kind || kind.mediaType !== mediaType) {
+      return res.status(400).json({ error: 'Invalid or unsupported image file' });
+    }
 
-    const filename = `recipe-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    const filename = `recipe-${Date.now()}-${crypto.randomBytes(16).toString('hex')}.${kind.ext}`;
     ensureUploadsDir();
     fs.writeFileSync(path.join(UPLOADS_DIR, filename), buffer);
 
@@ -365,6 +385,7 @@ router.put('/:id', async (req: Request, res: Response) => {
     }
 
     await client.query('COMMIT');
+    if (image_url !== e.image_url) await deleteUploadIfUnused(e.image_url);
 
     const result = await pool.query(
       RECIPE_SELECT + ' WHERE r.id = $1 GROUP BY r.id', [id]
@@ -401,7 +422,10 @@ router.delete('/:id', async (req: Request, res: Response) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: 'Invalid ID' });
-    await pool.query('DELETE FROM recipes WHERE id = $1 AND household_id = $2', [id, req.householdId]);
+    const deleted = await pool.query(
+      'DELETE FROM recipes WHERE id = $1 AND household_id = $2 RETURNING image_url', [id, req.householdId]
+    );
+    if (deleted.rows.length > 0) await deleteUploadIfUnused(deleted.rows[0].image_url);
     res.json({ message: 'Recipe deleted successfully' });
   } catch (error) {
     console.error('Error deleting recipe:', error);

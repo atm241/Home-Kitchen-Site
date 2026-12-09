@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { safeFetch } from '../utils/safeFetch';
 import * as cheerio from 'cheerio';
 import { categorizeIngredient } from './ingredientCategorizer';
 import { cleanText } from '../utils/cleanText';
@@ -27,7 +27,7 @@ export interface ScrapedRecipe {
 
 export async function scrapeRecipe(url: string): Promise<ScrapedRecipe> {
   try {
-    const response = await axios.get(url);
+    const response = await safeFetch<string>(url, { responseType: 'text' });
     const $ = cheerio.load(response.data);
 
     // Try to find JSON-LD schema first (most recipe sites use this)

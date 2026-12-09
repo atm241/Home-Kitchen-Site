@@ -13,6 +13,7 @@ import type {
   MealPortion,
   CookHistoryEntry,
 } from '../types';
+import { clearApiCache } from '../utils/apiCache';
 
 // Same origin everywhere: nginx proxies /api in production, and the Vite dev
 // server does in development (vite.config.ts).
@@ -42,6 +43,7 @@ api.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401 && getToken()) {
       clearToken();
+      clearApiCache();
       window.location.href = '/login';
     }
     return Promise.reject(error);

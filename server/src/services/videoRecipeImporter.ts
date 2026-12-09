@@ -1,10 +1,12 @@
-import axios from 'axios';
+import { AxiosRequestConfig } from 'axios';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import * as cheerio from 'cheerio';
 import Anthropic from '@anthropic-ai/sdk';
 import { UPLOADS_DIR, ensureUploadsDir } from '../config/uploads';
+import { safeFetch } from '../utils/safeFetch';
+import { detectImageType } from '../utils/imageMagic';
 import { scrapeRecipe } from './recipeScraper';
 import { normalizeIngredients } from './ingredientNormalizer';
 import { ParsedRecipe, RECIPE_JSON_SHAPE, RECIPE_JSON_RULES, parseRecipeResponse } from './recipeJson';
@@ -40,12 +42,13 @@ export class ImportError extends Error {
   }
 }
 
-// Identify honestly as this app rather than posing as a browser or crawler.
-const http = axios.create({
-  timeout: 15000,
-  maxRedirects: 5,
-  headers: { 'User-Agent': 'SimmerRecipeImporter/1.0', 'Accept-Language': 'en-US,en;q=0.9' },
-});
+// Every fetch goes through safeFetch: shared links, caption links, transcript
+// URLs and thumbnails all come from users or the pages they point at.
+// safeFetch identifies honestly as this app rather than posing as a browser.
+const http = {
+  get: <T = any>(url: string, config: AxiosRequestConfig = {}) =>
+    safeFetch<T>(url, { ...config, headers: { 'Accept-Language': 'en-US,en;q=0.9', ...config.headers } }),
+};
 
 export function detectPlatform(url: string): Platform {
   let host: string;
@@ -70,9 +73,10 @@ export function extractUrl(text: string): string | null {
 // them gives a stable URL to dedupe on.
 async function resolveRedirects(url: string): Promise<string> {
   try {
+    // Streamed so only the headers are read; the page body is thrown away.
     const res = await http.get(url, { responseType: 'stream' });
     res.data.destroy();
-    return res.request?.res?.responseUrl || url;
+    return res.finalUrl;
   } catch {
     return url;
   }
@@ -306,13 +310,14 @@ ${parts.join('\n\n')}
 export async function saveRemoteImage(url?: string): Promise<string | undefined> {
   if (!url) return undefined;
   try {
-    const res = await http.get(url, { responseType: 'arraybuffer', maxContentLength: 10 * 1024 * 1024 });
-    const type = String(res.headers['content-type'] || '').split(';')[0];
-    const ext = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[type];
-    if (!ext) return undefined;
-    const filename = `recipe-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    const res = await http.get<ArrayBuffer>(url, { responseType: 'arraybuffer' });
+    // Trust the bytes, not the Content-Type: only real images reach /uploads.
+    const bytes = Buffer.from(res.data);
+    const kind = detectImageType(bytes);
+    if (!kind) return undefined;
+    const filename = `recipe-${Date.now()}-${crypto.randomBytes(16).toString('hex')}.${kind.ext}`;
     ensureUploadsDir();
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), Buffer.from(res.data));
+    fs.writeFileSync(path.join(UPLOADS_DIR, filename), bytes);
     return `/uploads/${filename}`;
   } catch {
     return undefined;

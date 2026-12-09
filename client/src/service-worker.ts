@@ -5,6 +5,7 @@ import { ExpirationPlugin } from 'workbox-expiration';
 import { precacheAndRoute, createHandlerBoundToURL, PrecacheEntry } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
 import { NetworkFirst, StaleWhileRevalidate } from 'workbox-strategies';
+import { API_CACHE_NAME } from './utils/apiCache';
 
 // __WB_MANIFEST is replaced at build time (vite-plugin-pwa) with the list of
 // built files to precache.
@@ -31,11 +32,21 @@ registerRoute(
 // where the server is unreachable (e.g. the grocery list at the store).
 // Network first, so on Wi-Fi nothing changes; the cache is only a fallback.
 // Writes (check-offs, edits) still need the network — only GETs are cached.
+//
+// Account and auth data stays out of the cache: the full-data export and the
+// household member list have no business sitting on disk. /auth/me is the one
+// exception, because reopening the app with no signal needs it to stay signed
+// in; the whole cache is wiped on logout and on a 401 (apiCache.ts).
+const isUncachedApi = (pathname: string) =>
+  pathname.startsWith('/api/account/') ||
+  pathname === '/api/account' ||
+  (pathname.startsWith('/api/auth/') && pathname !== '/api/auth/me');
+
 registerRoute(
   ({ url, request }) =>
-    request.method === 'GET' && url.pathname.startsWith('/api/'),
+    request.method === 'GET' && url.pathname.startsWith('/api/') && !isUncachedApi(url.pathname),
   new NetworkFirst({
-    cacheName: 'api-fallback',
+    cacheName: API_CACHE_NAME,
     networkTimeoutSeconds: 5,
     plugins: [
       new ExpirationPlugin({ maxEntries: 200, maxAgeSeconds: 7 * 24 * 60 * 60 }),
