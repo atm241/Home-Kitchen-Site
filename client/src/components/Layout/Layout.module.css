@@ -166,6 +166,10 @@
   color: var(--muted);
 }
 
+.supportItem svg {
+  color: var(--primary);
+}
+
 .logoutItem,
 .logoutItem svg {
   color: var(--danger);

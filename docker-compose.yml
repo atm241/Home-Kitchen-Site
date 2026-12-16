@@ -67,6 +67,9 @@ services:
       # Needed to start a new household (joining one with its invite code never
       # is). Empty = anyone who can reach the app can sign up.
       SIGNUP_CODE: "${SIGNUP_CODE:-}"
+      # The account menu's "Support Simmer" link: empty for the default, an
+      # https:// address to change it, "off" to hide it.
+      SUPPORT_URL: "${SUPPORT_URL:-}"
       KROGER_CLIENT_ID: "${KROGER_CLIENT_ID:-}"
       KROGER_CLIENT_SECRET: "${KROGER_CLIENT_SECRET:-}"
       # Optional overrides for the per-household daily AI caps and the

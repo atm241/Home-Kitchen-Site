@@ -87,6 +87,8 @@ export interface AuthConfig {
   signupCodeRequired: boolean;
   deploymentMode?: 'self_hosted' | 'cloud';
   cloudPriceLabel?: string;
+  /** Where "Support Simmer" goes; absent when the link is hidden. */
+  supportUrl?: string;
 }
 
 export const authApi = {

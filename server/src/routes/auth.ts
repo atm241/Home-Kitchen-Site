@@ -4,7 +4,7 @@ import {
   hashPassword, comparePassword, signToken, generateInviteCode, signupCodeRequired, signupCodeMatches,
 } from '../utils/auth';
 import { requireAuth } from '../middleware/auth';
-import { getDeploymentMode, isCloudMode, cloudPriceLabel, cloudTrialDays } from '../config/deployment';
+import { getDeploymentMode, isCloudMode, cloudPriceLabel, cloudTrialDays, supportUrl } from '../config/deployment';
 
 const router = express.Router();
 
@@ -14,6 +14,7 @@ router.get('/config', (_req: Request, res: Response) => {
     signupCodeRequired: signupCodeRequired(),
     deploymentMode: getDeploymentMode(),
     cloudPriceLabel: isCloudMode() ? cloudPriceLabel() : undefined,
+    supportUrl: supportUrl(),
   });
 });
 
