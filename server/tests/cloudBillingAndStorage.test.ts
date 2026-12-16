@@ -2,6 +2,7 @@
 import crypto from 'crypto';
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
+import { DEFAULT_SUPPORT_URL } from '../src/config/deployment';
 import pool from '../src/config/database';
 import { reserveAiCall } from '../src/services/aiQuota';
 import { verifyStripeWebhookSignature } from '../src/services/stripeService';
@@ -32,6 +33,7 @@ describe('self-hosted mode (default)', () => {
     expect(configRes.body).toEqual({
       signupCodeRequired: false,
       deploymentMode: 'self_hosted',
+      supportUrl: DEFAULT_SUPPORT_URL,
     });
 
     const user = await signUp();
