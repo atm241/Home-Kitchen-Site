@@ -12,6 +12,7 @@ import { displayName } from '../services/shoppingTerm';
 import { pantryMultiMatcher, PantryRow } from '../services/pantryMatch';
 import { convertQuantityForNames } from '../services/unitConversion';
 import { inferStorageLocation } from '../services/storageLocation';
+import { recordEvent } from '../services/kitchenEvents';
 import { syncPlanGroceryList } from '../services/planGrocery';
 import { syncOnSuccess } from '../services/householdEvents';
 
@@ -428,6 +429,10 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
         `, [quantity, unit, expirationDate, existing.id]);
         existing.quantity = quantity;
         existing.unit = unit;
+        await recordEvent(client, {
+          householdId: householdId!, userId: req.userId, kind: 'stocked', ingredientId: existing.ingredient_id,
+          itemName: existing.name, quantity: item.quantity, unit: item.unit, details: { from: 'grocery_list' },
+        });
       } else {
         // A new lot: nothing on hand yet, or stock in a unit that can't be added up.
         // The tidy name's own ingredient, made if the household doesn't have it yet.
@@ -455,6 +460,10 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
           storage_location: location, expiration_date: expirationDate, is_frozen: false,
         });
         findLots = pantryMultiMatcher(pantryRows);
+        await recordEvent(client, {
+          householdId: householdId!, userId: req.userId, kind: 'stocked', ingredientId,
+          itemName: existing?.name ?? name, quantity: item.quantity, unit: item.unit, details: { from: 'grocery_list' },
+        });
       }
 
       addedCount++;

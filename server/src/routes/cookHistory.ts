@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import pool, { releaseClient } from '../config/database';
 import { intInRange, isOptionalDate } from '../utils/validate';
+import { restoreCook, takeFromLot } from '../services/cookDeduction';
 import { belongsToHousehold } from '../utils/ownership';
 import { pantryMultiMatcher, PantryRow } from '../services/pantryMatch';
 import { convertQuantityForNames, normalizeUnit } from '../services/unitConversion';
@@ -219,29 +220,10 @@ router.post('/', async (req: Request, res: Response) => {
       [req.householdId, recipe_id ?? null, recipe_name, servings_cooked ?? null]
     );
 
+    const cook = { householdId: req.householdId!, userId: req.userId, recipeId: result.rows[0].recipe_id, cookHistoryId: result.rows[0].id };
     let deductedCount = 0;
     for (const deduction of deductions) {
-      const lot = (await client.query(
-        'SELECT id, quantity FROM pantry WHERE id = $1 AND household_id = $2 FOR UPDATE',
-        [deduction.pantry_id, req.householdId]
-      )).rows[0];
-      if (!lot) continue;
-
-      if (deduction.remove_lot) {
-        await client.query('DELETE FROM pantry WHERE id = $1', [lot.id]);
-        deductedCount++;
-      } else if (deduction.deduct_quantity !== null && deduction.deduct_quantity > 0 && lot.quantity !== null) {
-        const remaining = Number(lot.quantity) - deduction.deduct_quantity;
-        if (remaining <= 0.001) {
-          await client.query('DELETE FROM pantry WHERE id = $1', [lot.id]);
-        } else {
-          await client.query(
-            'UPDATE pantry SET quantity = ROUND($1::numeric, 2), last_updated = CURRENT_TIMESTAMP WHERE id = $2',
-            [remaining, lot.id]
-          );
-        }
-        deductedCount++;
-      }
+      if (await takeFromLot(client, cook, deduction)) deductedCount++;
     }
 
     let leftoverRow = null;
@@ -254,6 +236,11 @@ router.post('/', async (req: Request, res: Response) => {
           leftover.storage_location, leftover.expiration_date, leftoverShelfDays(leftover.storage_location),
           leftover.notes]
       )).rows[0];
+    }
+
+    if (leftoverRow) {
+      // So undoing the cook takes the leftovers back out too.
+      await client.query('UPDATE cook_history SET leftover_id = $1 WHERE id = $2', [leftoverRow.id, cook.cookHistoryId]);
     }
 
     await client.query('COMMIT');
@@ -269,16 +256,37 @@ router.post('/', async (req: Request, res: Response) => {
   }
 });
 
-// Delete a cook history entry
+// Delete a cook history entry. With ?restore=true (the Undo right after
+// logging), whatever the cook took out of the pantry goes back in.
 router.delete('/:id', async (req: Request, res: Response) => {
+  const id = intInRange(req.params.id, 1, 2147483647);
+  if (id === null) return res.status(400).json({ error: 'Invalid ID' });
+  const restore = req.query.restore === 'true' || req.query.restore === '1';
+  const client = await pool.connect();
   try {
-    const id = parseInt(req.params.id, 10);
-    if (isNaN(id) || id <= 0) return res.status(400).json({ error: 'Invalid ID' });
-    await pool.query('DELETE FROM cook_history WHERE id = $1 AND household_id = $2', [id, req.householdId]);
-    res.json({ message: 'Deleted' });
+    await client.query('BEGIN');
+    const found = await client.query(
+      'SELECT id FROM cook_history WHERE id = $1 AND household_id = $2 FOR UPDATE',
+      [id, req.householdId]
+    );
+    if (found.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Cook history entry not found' });
+    }
+    const restored = restore ? await restoreCook(client, req.householdId!, id) : 0;
+    await client.query('DELETE FROM cook_history WHERE id = $1', [id]);
+    await client.query('COMMIT');
+    if (restore) {
+      emitHouseholdSync(req.householdId!, 'pantry', req.userId);
+      emitHouseholdSync(req.householdId!, 'leftovers', req.userId);
+    }
+    res.json({ message: 'Deleted', restored });
   } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Error deleting cook history entry:', error);
     res.status(500).json({ error: 'Failed to delete cook history entry' });
+  } finally {
+    await releaseClient(client);
   }
 });
 

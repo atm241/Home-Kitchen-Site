@@ -1,4 +1,4 @@
-import { safeFetch } from '../utils/safeFetch';
+import { safeFetch, UnsafeUrlError } from '../utils/safeFetch';
 import * as cheerio from 'cheerio';
 import { categorizeIngredient } from './ingredientCategorizer';
 import { cleanText } from '../utils/cleanText';
@@ -249,6 +249,8 @@ export async function scrapeRecipe(url: string): Promise<ScrapedRecipe> {
 
     return recipe;
   } catch (error: any) {
+    // A link to a private or local address: the caller tells the user why.
+    if (error instanceof UnsafeUrlError) throw error;
     console.error('Error scraping recipe:', error);
     console.error('Error details:', error.message);
     if (error.response) {

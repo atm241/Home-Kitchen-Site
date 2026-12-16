@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
-import { recipesApi, groceryApi, PantryCoverage } from '../../services/api';
+import { recipesApi, groceryApi, cookHistoryApi, PantryCoverage } from '../../services/api';
 import Icon from '../../components/Icon/Icon';
 import CookCompleteDialog from '../../components/CookCompleteDialog/CookCompleteDialog';
 import { PLATFORM_LABEL, authorLabel, isVideoPlatform } from '../../components/RecipeCard/sourceLabel';
@@ -53,7 +53,12 @@ const RecipeDetail: React.FC = () => {
     fat: '', fiber: '', image_url: '', difficulty: '', dietary_tags: [],
     personal_notes: '', ingredients: [],
   });
-  const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [notification, setNotification] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    action?: { label: string; onClick: () => void };
+  } | null>(null);
+  const notificationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Servings being logged while the "Made it" dialog is open. */
   const [cookingServings, setCookingServings] = useState<number | null>(null);
   const [uploadingEditPhoto, setUploadingEditPhoto] = useState(false);
@@ -84,6 +89,14 @@ const RecipeDetail: React.FC = () => {
     if (id) loadRecipe(parseInt(id));
   }, [id]);
 
+  // How much of the recipe the pantry covers. Reloaded after a cook (or its
+  // Undo) changes the pantry.
+  const refreshCoverage = (recipeId: number) => {
+    recipesApi.pantryMatch()
+      .then(r => setCoverage(r.data[recipeId] || null))
+      .catch(() => {});
+  };
+
   const loadRecipe = async (recipeId: number) => {
     try {
       const response = await recipesApi.getOne(recipeId);
@@ -108,10 +121,20 @@ const RecipeDetail: React.FC = () => {
     return () => clearTimeout(timer);
   }, [cookLoggedMessage]);
 
-  const showNotification = (type: 'success' | 'error', message: string) => {
-    setNotification({ type, message });
-    setTimeout(() => setNotification(null), 4000);
+  const showNotification = (
+    type: 'success' | 'error',
+    message: string,
+    action?: { label: string; onClick: () => void }
+  ) => {
+    if (notificationTimer.current) clearTimeout(notificationTimer.current);
+    setNotification({ type, message, action });
+    // Leave longer to reach an Undo.
+    notificationTimer.current = setTimeout(() => setNotification(null), action ? 8000 : 4000);
   };
+
+  useEffect(() => () => {
+    if (notificationTimer.current) clearTimeout(notificationTimer.current);
+  }, []);
 
   const handleDelete = async () => {
     if (!recipe || !window.confirm('Are you sure you want to delete this recipe?')) return;
@@ -265,8 +288,17 @@ const RecipeDetail: React.FC = () => {
     return (
       <div className={styles.container}>
         {notification && (
-          <div className={`${styles.notification} ${styles[notification.type]}`}>
+          <div className={`${styles.notification} ${styles[notification.type]}`} role="status">
             {notification.message}
+            {notification.action && (
+              <button className={styles.notificationAction} onClick={() => {
+                const { onClick } = notification.action!;
+                setNotification(null);
+                onClick();
+              }}>
+                {notification.action.label}
+              </button>
+            )}
           </div>
         )}
         <div className={styles.header}>
@@ -455,8 +487,17 @@ const RecipeDetail: React.FC = () => {
   return (
     <div className={styles.container}>
       {notification && (
-        <div className={`${styles.notification} ${styles[notification.type]}`}>
+        <div className={`${styles.notification} ${styles[notification.type]}`} role="status">
           {notification.message}
+          {notification.action && (
+            <button className={styles.notificationAction} onClick={() => {
+              const { onClick } = notification.action!;
+              setNotification(null);
+              onClick();
+            }}>
+              {notification.action.label}
+            </button>
+          )}
         </div>
       )}
 
@@ -680,13 +721,22 @@ const RecipeDetail: React.FC = () => {
           recipe={recipe}
           servingsCooked={cookingServings}
           onClose={() => setCookingServings(null)}
-          onLogged={(message) => {
+          onLogged={(message, cookId, changedPantry) => {
             setCookingServings(null);
             setServingsCooked('');
-            showNotification('success', message);
-            recipesApi.pantryMatch()
-              .then(r => setCoverage(r.data[recipe.id] || null))
-              .catch(() => {});
+            if (changedPantry) refreshCoverage(recipe.id);
+            showNotification('success', message, {
+              label: 'Undo',
+              onClick: async () => {
+                try {
+                  await cookHistoryApi.delete(cookId, true);
+                  if (changedPantry) refreshCoverage(recipe.id);
+                  showNotification('success', changedPantry ? 'Undone. The pantry is back as it was.' : 'Undone.');
+                } catch {
+                  showNotification('error', "Couldn't undo that");
+                }
+              },
+            });
           }}
         />
       )}

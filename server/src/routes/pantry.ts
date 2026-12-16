@@ -17,6 +17,7 @@ import {
 import { daysBetween, intInRange, isDate, isOptionalDate, thawLeadDays } from '../utils/validate';
 import { thawReminders } from '../services/thawReminders';
 import { emitHouseholdSync, syncOnSuccess } from '../services/householdEvents';
+import { recordEvent } from '../services/kitchenEvents';
 
 const router = express.Router();
 
@@ -31,6 +32,7 @@ router.use(syncOnSuccess((req) => {
   return 'pantry';
 }));
 const MAX_QUANTITY = 99999;
+
 const MAX_REMINDER_RANGE_DAYS = 120;
 const MAX_LOT_NOTE = 120;
 const MAX_SERVINGS = 1000;
@@ -318,8 +320,18 @@ async function addOrMergeLot(
   client: PoolClient,
   householdId: number,
   ingredient: { id: number; name: string; category: string | null },
-  fields: PantryFields
+  fields: PantryFields,
+  userId?: number
 ): Promise<{ row: Record<string, unknown>; merged: boolean }> {
+  // Every add is a purchase or a find, for the food log. It commits or rolls
+  // back with the lot.
+  if (fields.quantity !== null && fields.quantity > 0) {
+    await recordEvent(client, {
+      householdId, userId, kind: 'stocked', ingredientId: ingredient.id, itemName: ingredient.name,
+      quantity: fields.quantity, unit: fields.unit,
+    });
+  }
+
   const location: StorageLocation = fields.storageLocation ?? inferStorageLocation(ingredient.category);
   const isFrozen = location === 'freezer';
 
@@ -400,7 +412,7 @@ router.post('/', async (req: Request, res: Response) => {
     if (!ingredient) return res.status(404).json({ error: 'Ingredient not found' });
 
     await client.query('BEGIN');
-    const { row } = await addOrMergeLot(client, req.householdId!, ingredient, fields);
+    const { row } = await addOrMergeLot(client, req.householdId!, ingredient, fields, req.userId);
     await client.query('COMMIT');
     res.status(201).json(row);
   } catch (error) {
@@ -744,7 +756,7 @@ router.post('/reconcile-receipt', async (req: Request, res: Response) => {
       bought.keys.add(pantryKey(ingredient.name));
 
       if (line.stock) {
-        await addOrMergeLot(client, householdId, ingredient, line.fields);
+        await addOrMergeLot(client, householdId, ingredient, line.fields, req.userId);
         stockedCount++;
       }
       if (line.price !== null) {
@@ -796,6 +808,89 @@ router.post('/reconcile-receipt', async (req: Request, res: Response) => {
     res.status(500).json({ error: 'Failed to save receipt' });
   } finally {
     await releaseClient(client);
+  }
+});
+
+// Throw an item away, or part of it. The pantry loses it and the food log
+// records it as waste. With no quantity (or at least what's on hand) the item
+// is removed.
+router.post('/:id/toss', async (req: Request, res: Response) => {
+  const id = intInRange(req.params.id, 1, 2147483647);
+  if (id === null) return res.status(400).json({ error: 'Invalid ID' });
+  const raw = req.body?.quantity;
+  const quantity = raw === undefined || raw === null || raw === '' ? null : Number(raw);
+  if (quantity !== null && (!Number.isFinite(quantity) || quantity <= 0 || quantity > MAX_QUANTITY)) {
+    return res.status(400).json({ error: `quantity must be more than 0 and at most ${MAX_QUANTITY}` });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const found = await client.query(
+      `SELECT p.id, p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple, p.is_frozen,
+              to_char(p.expiration_date, 'YYYY-MM-DD') AS expiration_date
+       FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id
+       WHERE p.id = $1 AND p.household_id = $2
+       FOR UPDATE OF p`,
+      [id, req.householdId]
+    );
+    const item = found.rows[0];
+    if (!item) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Pantry item not found' });
+    }
+
+    const have = item.quantity === null ? null : Number(item.quantity);
+    const all = quantity === null || have === null || quantity >= have;
+    const tossed = all ? have : round2(quantity!);
+    if (all) {
+      await client.query('DELETE FROM pantry WHERE id = $1', [id]);
+    } else {
+      await client.query(
+        'UPDATE pantry SET quantity = $1, last_updated = CURRENT_TIMESTAMP WHERE id = $2',
+        [round2(have! - quantity!), id]
+      );
+    }
+    await recordEvent(client, {
+      householdId: req.householdId!, userId: req.userId, kind: 'tossed',
+      ingredientId: item.ingredient_id, itemName: item.name, quantity: tossed, unit: item.unit,
+      // How close to its date it was: the start of knowing what goes to waste and why.
+      details: { expiration_date: item.expiration_date, is_frozen: item.is_frozen, removed: all },
+    });
+    await client.query('COMMIT');
+    res.json({ removed: all, tossed, unit: item.unit, remaining: all ? 0 : round2(have! - quantity!) });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Error tossing pantry item:', error);
+    res.status(500).json({ error: 'Failed to record that' });
+  } finally {
+    await releaseClient(client);
+  }
+});
+
+// The household's food log, newest first: what was stocked, used and tossed.
+router.get('/events', async (req: Request, res: Response) => {
+  const days = req.query.days === undefined ? 30 : intInRange(req.query.days, 1, 366);
+  const kind = req.query.kind;
+  if (days === null) return res.status(400).json({ error: 'days must be 1–366' });
+  if (kind !== undefined && !['stocked', 'used', 'tossed'].includes(String(kind))) {
+    return res.status(400).json({ error: 'kind must be stocked, used or tossed' });
+  }
+  try {
+    const result = await pool.query(
+      `SELECT e.id, e.kind, e.item_name, e.quantity, e.unit, e.recipe_id, e.cook_history_id,
+              e.created_at, u.name AS user_name
+       FROM kitchen_events e LEFT JOIN users u ON u.id = e.user_id
+       WHERE e.household_id = $1
+         AND e.created_at >= CURRENT_TIMESTAMP - make_interval(days => $2)
+         AND ($3::text IS NULL OR e.kind = $3)
+       ORDER BY e.created_at DESC, e.id DESC
+       LIMIT 500`,
+      [req.householdId, days, kind ?? null]
+    );
+    res.json(result.rows);
+  } catch (error) {
+    console.error('Error fetching kitchen events:', error);
+    res.status(500).json({ error: 'Failed to load the food log' });
   }
 });
 

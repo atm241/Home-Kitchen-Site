@@ -202,6 +202,19 @@ export interface MealPortion {
   created_at?: string;
 }
 
+/** One entry in the household's food log. */
+export interface KitchenEvent {
+  id: number;
+  kind: 'stocked' | 'used' | 'tossed';
+  item_name: string;
+  quantity: string | null;
+  unit: string | null;
+  recipe_id: number | null;
+  cook_history_id: number | null;
+  created_at: string;
+  user_name: string | null;
+}
+
 export interface CookHistoryEntry {
   id: number;
   recipe_id?: number;

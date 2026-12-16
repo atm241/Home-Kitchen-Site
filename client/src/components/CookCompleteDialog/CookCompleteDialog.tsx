@@ -16,7 +16,8 @@ interface Props {
   servingsCooked: number;
   onClose: () => void;
   /** Called once the cook is logged, with a line to show the user. */
-  onLogged: (message: string) => void;
+  /** cookId is the logged cook, for an Undo; changedPantry says whether the pantry or leftovers changed. */
+  onLogged: (message: string, cookId: number, changedPantry: boolean) => void;
 }
 
 /** One matched pantry lot in the checklist, as the user has set it. */
@@ -95,7 +96,7 @@ const CookCompleteDialog: React.FC<Props> = ({ recipe, servingsCooked, onClose, 
       withPantryChanges && saveLeftovers ? { servings: leftoverServings, storage_location: leftoverLocation } : undefined;
     const sentDeductions = withPantryChanges && deductions.length > 0 ? deductions : undefined;
     try {
-      await cookHistoryApi.log({
+      const { data } = await cookHistoryApi.log({
         recipe_id: recipe.id,
         recipe_name: recipe.name,
         servings_cooked: servingsCooked,
@@ -105,7 +106,7 @@ const CookCompleteDialog: React.FC<Props> = ({ recipe, servingsCooked, onClose, 
       const parts = ['Cook logged!'];
       if (sentDeductions) parts.push(`${sentDeductions.length} pantry item${sentDeductions.length === 1 ? '' : 's'} updated.`);
       if (leftover) parts.push(`${leftover.servings} serving${leftover.servings === 1 ? '' : 's'} saved as leftovers.`);
-      onLogged(parts.join(' '));
+      onLogged(parts.join(' '), data.id, Boolean(sentDeductions || leftover));
     } catch (err) {
       setError(errorMessage(err, "Couldn't log this cook. Try again."));
       setSubmitting(false);

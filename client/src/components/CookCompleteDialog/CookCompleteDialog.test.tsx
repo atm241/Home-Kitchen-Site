@@ -113,7 +113,7 @@ describe('cook complete dialog', () => {
       leftover: { servings: 3, storage_location: 'freezer' },
     });
     await waitFor(() => expect(props.onLogged).toHaveBeenCalledWith(
-      'Cook logged! 2 pantry items updated. 3 servings saved as leftovers.'
+      'Cook logged! 2 pantry items updated. 3 servings saved as leftovers.', 1, true
     ));
   });
 
@@ -146,7 +146,7 @@ describe('cook complete dialog', () => {
     await waitFor(() =>
       expect(mocks.log).toHaveBeenCalledWith({ recipe_id: 3, recipe_name: 'Chicken Tacos', servings_cooked: 2 })
     );
-    await waitFor(() => expect(props.onLogged).toHaveBeenCalledWith('Cook logged!'));
+    await waitFor(() => expect(props.onLogged).toHaveBeenCalledWith('Cook logged!', 1, false));
   });
 
   it('keeps the dialog open with an error when logging fails', async () => {

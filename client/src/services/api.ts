@@ -15,6 +15,7 @@ import type {
   LeftoverItem,
   LeftoverLocation,
   StorageLocation,
+  KitchenEvent,
 } from '../types';
 import { clearApiCache } from '../utils/apiCache';
 
@@ -343,6 +344,14 @@ export const pantryApi = {
   updateLeftover: (id: number, data: LeftoverUpdate) =>
     api.patch<LeftoverItem | DeletedLeftover>(`/pantry/leftovers/${id}`, data),
   deleteLeftover: (id: number) => api.delete(`/pantry/leftovers/${id}`),
+  /** Record an item (or part of it) as thrown away. Without a quantity, the whole item. */
+  toss: (id: number, quantity?: number) =>
+    api.post<{ removed: boolean; tossed: number | null; unit: string | null; remaining: number }>(
+      `/pantry/${id}/toss`, quantity === undefined ? {} : { quantity }
+    ),
+  /** The food log: what was stocked, used and tossed in the last `days` days. */
+  events: (days = 30, kind?: KitchenEvent['kind']) =>
+    api.get<KitchenEvent[]>('/pantry/events', { params: kind ? { days, kind } : { days } }),
 };
 
 // Scheduled Meals
@@ -561,7 +570,9 @@ export const cookHistoryApi = {
   previewDeduction: (recipeId: number, servingsCooked?: number) =>
     api.post<DeductionPreview>('/cook-history/preview-deduction', { recipe_id: recipeId, servings_cooked: servingsCooked }),
   log: (entry: CookLogInput) => api.post<CookHistoryEntry>('/cook-history', entry),
-  delete: (id: number) => api.delete(`/cook-history/${id}`),
+  /** restore puts back what the cook took out of the pantry, and its leftovers (the Undo right after logging). */
+  delete: (id: number, restore = false) =>
+    api.delete<{ restored: number }>(`/cook-history/${id}`, restore ? { params: { restore: true } } : undefined),
 };
 
 export default api;
