@@ -300,19 +300,17 @@
   border-radius: 999px;
 }
 
-/* Frozen stock: cool-toned badge, and a muted "Frozen <date>" in place of the expiry. */
-.frozen {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-weight: 600;
-  color: #2f5d7c;
-  background: #e3eef6;
-  padding: 1px 7px;
-  border-radius: 999px;
-}
-
+/* Frozen stock shows a muted "Frozen <date>" in place of the expiry. */
 .frozenMeta {
   color: var(--muted);
+}
+
+.lotNote {
+  font-style: italic;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 14em;
 }
 
 .loadError {
@@ -661,6 +659,63 @@
   width: 18px;
   height: 18px;
   cursor: pointer;
+}
+
+/* Fridge / Freezer / Pantry: radio inputs styled as one segmented row. */
+.locationPicker {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.locationPicker legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.locationOptions {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+}
+
+.locationOption {
+  flex: 1;
+  position: relative;
+  text-align: center;
+  padding: 7px 10px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.locationOption input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.locationOption:has(input:focus-visible) {
+  outline: 2px solid var(--orange);
+  outline-offset: 1px;
+}
+
+.locationOptionActive {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
 }
 
 .submitButton {
@@ -1217,4 +1272,201 @@
   width: 18px;
   height: 18px;
   accent-color: var(--olive);
+}
+
+/* ---------- Leftovers ---------- */
+
+.leftovers {
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px var(--line);
+  padding: 14px 6px 6px;
+}
+
+.leftoversHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-right: 8px;
+}
+
+.leftoversHead .categoryTitle {
+  margin-bottom: 6px;
+}
+
+.logLeftoversLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--primary);
+  border-radius: 999px;
+}
+
+.logLeftoversLink:hover {
+  background: var(--primary-soft);
+}
+
+.leftoverLink {
+  color: inherit;
+  text-decoration: none;
+}
+
+.leftoverLink:hover {
+  text-decoration: underline;
+}
+
+/* Leftover actions are the point of the row, so they never hide on hover devices. */
+@media (hover: hover) {
+  .leftoverRow .itemActions {
+    opacity: 1;
+  }
+}
+
+.leftoverRow .itemActions {
+  align-items: center;
+  gap: 4px;
+}
+
+.leftoverEat,
+.leftoverMove {
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.leftoverEat {
+  color: var(--surface);
+  background: var(--olive);
+  font-size: 15px;
+}
+
+.leftoverEat:hover:not(:disabled) {
+  background: var(--olive-deep);
+}
+
+.leftoverMove {
+  color: var(--ink-2);
+  background: var(--bg-subtle);
+}
+
+.leftoverMove:hover:not(:disabled) {
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.leftoverEat:disabled,
+.leftoverMove:disabled {
+  opacity: 0.5;
+}
+
+.leftoverForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 10px;
+}
+
+.leftoverForm > .input:first-child {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.leftoverServingsInput {
+  width: 80px;
+}
+
+.leftoverForm .locationOptions {
+  flex: 0 0 auto;
+}
+
+.leftoverFormActions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* Receipt review: store/date, and per-item price and storage */
+.receiptMetaFields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.receiptMetaField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.receiptMetaField input {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-weight: 400;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--surface);
+  outline: none;
+  min-height: 36px;
+}
+
+.receiptMetaField input:focus {
+  border-color: var(--olive);
+}
+
+.parsedItemControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.parsedItemPrice {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.parsedItemPrice input {
+  width: 72px;
+  padding: 4px 6px;
+  border: 1.5px solid #C0C0C0;
+  border-radius: 5px;
+  font-size: 13px;
+  color: var(--ink);
+  outline: none;
+}
+
+.parsedItemPrice input:focus,
+.parsedItemStorage:focus {
+  border-color: var(--olive);
+}
+
+.parsedItemStorage {
+  padding: 4px 6px;
+  border: 1.5px solid #C0C0C0;
+  border-radius: 5px;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--surface);
+  outline: none;
+}
+
+.parsedItemControls .parsedItemExpiryRow {
+  margin-top: 0;
 }

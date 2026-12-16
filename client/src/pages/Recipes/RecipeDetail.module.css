@@ -559,34 +559,6 @@
   }
 }
 
-.modal {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background-color: rgba(0, 0, 0, 0.5);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
-}
-
-.modalContent {
-  background-color: var(--surface);
-  border-radius: var(--radius);
-  padding: 32px;
-  max-width: 500px;
-  width: 90%;
-  box-shadow: var(--shadow-lg);
-}
-
-.modalContent h2 {
-  margin-top: 0;
-  margin-bottom: 24px;
-  color: var(--ink);
-}
-
 .formGroup {
   margin-bottom: 24px;
 }
@@ -614,105 +586,12 @@
   box-shadow: 0 0 0 3px var(--primary-soft);
 }
 
-.modalActions {
-  display: flex;
-  gap: 12px;
-  justify-content: flex-end;
-}
-
-.cookModalContent {
-  max-width: 640px;
-  max-height: 85vh;
-  overflow-y: auto;
-}
-
-.cookModalHint {
-  margin: -12px 0 16px;
-  color: var(--muted);
-  font-size: 14px;
-}
-
-.cookModalRows {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 20px;
-}
-
-.cookModalRow {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  background-color: var(--bg-subtle);
-  border-radius: 8px;
-}
-
-.cookModalRowExcluded {
-  opacity: 0.5;
-}
-
-.cookModalRowInfo {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.cookModalRowName {
-  font-weight: 600;
-  color: var(--ink);
-  text-transform: capitalize;
-}
-
-.cookModalRowDetail {
-  font-size: 13px;
-  color: var(--muted);
-}
-
-.cookModalUnitWarning {
-  color: var(--primary);
-  font-weight: 600;
-}
-
-.cookModalDeduct {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.cookModalDeductInput {
-  width: 80px;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  font-size: 15px;
-}
-
-.cookModalDeductUnit {
-  font-size: 13px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.cancelButton,
 .saveButton {
   min-height: 44px;
   padding: 10px 24px;
   border-radius: 999px;
   font-weight: 600;
   transition: background-color 0.15s ease;
-}
-
-.cancelButton {
-  background-color: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--line);
-  color: var(--ink);
-}
-
-.cancelButton:hover {
-  background-color: var(--bg-subtle);
 }
 
 .notification {

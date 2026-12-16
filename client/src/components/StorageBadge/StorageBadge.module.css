@@ -1,0 +1,27 @@
+.badge {
+  flex-shrink: 0;
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 0 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+/* Kept apart from the sage "Staple" badge so the two never read as one. */
+.fridge {
+  color: #2e5f57;
+  background: #e1f0ec;
+}
+
+/* Same cool tone the frozen badge has always used. */
+.freezer {
+  color: #2f5d7c;
+  background: #e3eef6;
+}
+
+.pantry {
+  color: var(--ink-2);
+  background: var(--sand-soft);
+}

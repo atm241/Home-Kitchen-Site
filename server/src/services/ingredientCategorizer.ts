@@ -1,9 +1,5 @@
-import Anthropic from '@anthropic-ai/sdk';
 import pool from '../config/database';
-
-const anthropic = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
+import { completeText, isAiConfigured } from './aiProvider';
 
 // Categories are a property of the ingredient name, not the household, so one
 // answer is good forever. The map kills repeat calls within a process; the DB
@@ -46,37 +42,32 @@ export async function categorizeIngredient(ingredientName: string): Promise<stri
     console.error('Category lookup failed, continuing:', error);
   }
 
-  if (!process.env.ANTHROPIC_API_KEY) {
+  if (!isAiConfigured()) {
     return fallbackCategorize(ingredientName);
   }
 
   try {
     console.log(`🤖 Using AI to categorize: "${ingredientName}"`);
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-5-5',
-      max_tokens: 50,
-      messages: [{
-        role: 'user',
-        content: `Categorize the following ingredient into ONE of these categories: ${CATEGORIES.join(', ')}.
+    const reply = await completeText({
+      tier: 'fast',
+      maxTokens: 50,
+      prompt: `Categorize the following ingredient into ONE of these categories: ${CATEGORIES.join(', ')}.
 
 Ingredient: "${ingredientName}"
 
-Respond with ONLY the category name, nothing else.`
-      }]
+Respond with ONLY the category name, nothing else.`,
     });
 
-    const response = message.content[0];
-    if (response.type === 'text') {
-      const category = response.text.trim();
-      console.log(`✅ AI categorized "${ingredientName}" as: ${category}`);
+    // Smaller models sometimes wrap the answer in quotes or end it with a period.
+    const category = reply.trim().replace(/^["'`]+|["'`.]+$/g, '');
+    console.log(`✅ AI categorized "${ingredientName}" as: ${category}`);
 
-      // Validate that the response is one of our categories
-      if (CATEGORIES.includes(category)) {
-        categoryCache.set(key, category);
-        return category;
-      }
-      console.log(`⚠️  AI response "${category}" not in valid categories, using fallback`);
+    // Validate that the response is one of our categories
+    if (CATEGORIES.includes(category)) {
+      categoryCache.set(key, category);
+      return category;
     }
+    console.log(`⚠️  AI response "${category}" not in valid categories, using fallback`);
 
     // Fallback to rule-based categorization if AI fails
     console.log(`⚠️  Using fallback categorization for: "${ingredientName}"`);

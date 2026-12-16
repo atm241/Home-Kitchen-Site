@@ -39,7 +39,22 @@ services:
       NODE_ENV: production
       PORT: 5001
       DATABASE_URL: postgres://${POSTGRES_USER:-kitchen}:${POSTGRES_PASSWORD}@db:5432/home_kitchen
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set in .env}
+      # Pluggable AI provider (anthropic | openai | gemini | ollama).
+      # ANTHROPIC_API_KEY is optional when another AI_PROVIDER is configured.
+      AI_PROVIDER: "${AI_PROVIDER:-}"
+      AI_API_KEY: "${AI_API_KEY:-}"
+      AI_BASE_URL: "${AI_BASE_URL:-}"
+      AI_MODEL: "${AI_MODEL:-}"
+      AI_FAST_MODEL: "${AI_FAST_MODEL:-}"
+      AI_VISION_MODEL: "${AI_VISION_MODEL:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-}"
+      # Optional media worker (enable with `docker compose --profile media up -d`
+      # and set MEDIA_WORKER_URL=http://media-worker:8090).
+      MEDIA_WORKER_URL: "${MEDIA_WORKER_URL:-}"
+      MEDIA_WORKER_SECRET: "${MEDIA_WORKER_SECRET:-}"
       INSTAGRAM_OEMBED_TOKEN: ${INSTAGRAM_OEMBED_TOKEN:-}
       # Quote any value whose text contains ": " — unquoted, YAML reads it as a
       # nested mapping and the whole file fails to parse.
@@ -96,6 +111,20 @@ services:
     depends_on:
       server:
         condition: service_healthy
+
+  # Optional video extraction worker (yt-dlp + ffmpeg) for spoken-only Reels,
+  # TikToks, and YouTube Shorts. Start with: docker compose --profile media up -d
+  media-worker:
+    build: ./media-worker
+    profiles: ["media"]
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      MEDIA_WORKER_SECRET: "${MEDIA_WORKER_SECRET:-}"
+      TRANSCRIBE_API_URL: "${TRANSCRIBE_API_URL:-}"
+      TRANSCRIBE_API_KEY: "${TRANSCRIBE_API_KEY:-}"
+      TRANSCRIBE_MODEL: "${TRANSCRIBE_MODEL:-}"
+    # Internal network only — no host port exposed.
 
 volumes:
   pgdata:

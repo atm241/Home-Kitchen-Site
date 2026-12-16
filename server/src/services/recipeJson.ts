@@ -1,4 +1,3 @@
-import type Anthropic from '@anthropic-ai/sdk';
 
 // Shared pieces for every "have Claude turn X into a recipe" path (photos,
 // video captions, transcripts) so they all return the same validated shape.
@@ -47,12 +46,9 @@ export const RECIPE_JSON_RULES = `- prep_time and cook_time are minutes (numbers
 - ingredient quantity is a number (convert fractions: 1/2 -> 0.5); unit is a short string like cup, tbsp, tsp, oz, lb, g, count; use null when absent
 - ingredient name is the plain ingredient ("flour"), with preparation details in notes ("sifted")`;
 
-/** Pull the recipe JSON out of a Claude response and validate it. */
-export function parseRecipeResponse(message: Anthropic.Message): ParsedRecipe | null {
-  const content = message.content.find(block => block.type === 'text');
-  if (!content || content.type !== 'text') return null;
-
-  const text = content.text.trim();
+/** Pull the recipe JSON out of a model's text reply and validate it. */
+export function parseRecipeResponse(reply: string): ParsedRecipe | null {
+  const text = reply.trim();
   if (text === 'null') return null;
 
   const jsonMatch = text.match(/\{[\s\S]*\}/);

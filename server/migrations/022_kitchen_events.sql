@@ -26,3 +26,7 @@ CREATE INDEX IF NOT EXISTS idx_kitchen_events_cook ON kitchen_events(cook_histor
 CREATE INDEX IF NOT EXISTS idx_kitchen_events_ingredient ON kitchen_events(ingredient_id) WHERE ingredient_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_kitchen_events_recipe ON kitchen_events(recipe_id) WHERE recipe_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_kitchen_events_user ON kitchen_events(user_id) WHERE user_id IS NOT NULL;
+
+-- A cook can put what's left over in the fridge or freezer (leftovers, from
+-- 018_pantry_lots_and_leftovers). Undoing the cook takes that back out too.
+ALTER TABLE cook_history ADD COLUMN IF NOT EXISTS leftover_id INTEGER REFERENCES leftovers(id) ON DELETE SET NULL;

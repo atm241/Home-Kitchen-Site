@@ -3,6 +3,7 @@ import { pantryKey } from './pantryMatch';
 import { krogerSearchTerm } from './krogerService';
 import { shoppingTerm } from './shoppingTerm';
 import { loadShelfLifeTable, shelfLifeDaysFrom, ShelfLifeRow } from './shelfLife';
+import { getLatestLedgerPrices, LedgerPrice } from './priceLedger';
 
 // Auto meal planner: fills breakfast/lunch/dinner slots for a date range from
 // the household's own cookbook, aiming at daily calorie and nutrient goals.
@@ -30,6 +31,8 @@ export interface PlanMeal {
   servings: number;
   pinned?: boolean;       // chosen by the person; keep it on regenerate
   existing_id?: number;   // already on the calendar; never changed here
+  /** Why the planner likes this meal ("Uses expiring spinach"). Output only; ignored on input. */
+  reasons?: string[];
 }
 
 export interface RecipeInfo {
@@ -65,10 +68,31 @@ export interface PlannerContext {
   existing: PlanMeal[];
   /** Ingredients that keep for months (rice, oil, spices): bought once per plan, not every week. */
   longLife?: Set<string>;
+  /** Unfrozen pantry items that expire during the plan (soonest lot per ingredient). */
+  expiringSoon?: Map<string, ExpiringItem>;
+  /** Ingredients that spoil within PERISHABLE_DAYS of purchase (herbs, produce, dairy). */
+  perishables?: Set<string>;
+  /** Ingredients whose store price is currently a promotion. */
+  onSale?: Set<string>;
+  /** Where ingredientPrices came from: live store prices, the household's receipts, or both. */
+  priceSource?: PriceSource;
+  /** How to show an ingredient key to people ("cilantro" rather than its cleaned key). */
+  displayNames?: Map<string, string>;
+}
+
+export type PriceSource = 'store' | 'receipt' | 'mixed' | 'none';
+
+export interface ExpiringItem {
+  expiresOn: string;
+  /** Days from the plan's start until it expires (0 = the first planned day). */
+  daysUntilExpiry: number;
+  name: string;
 }
 
 /** Shelf life, in days, at which an ingredient counts as a long-life staple. */
 export const LONG_LIFE_DAYS = 90;
+/** Shelf life, in days, at or under which a bought ingredient is worth sharing across the week's meals. */
+export const PERISHABLE_DAYS = 14;
 /** The same recipe again within this many days counts as a close repeat (planned leftovers excepted). */
 export const MIN_REPEAT_GAP_DAYS = 4;
 const CLOSE_REPEAT_PENALTY = 3.0;
@@ -115,7 +139,7 @@ export const planDates = (goals: PlannerGoals) =>
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 export async function loadContext(householdId: number, from: string, to: string): Promise<PlannerContext> {
-  const [recipesRes, ingRes, pantryRes, historyRes, mealsRes, storeRes] = await Promise.all([
+  const [recipesRes, ingRes, pantryRes, historyRes, mealsRes, storeRes, expiringRes, ledger] = await Promise.all([
     pool.query(
       `SELECT id, name, category, servings, calories, protein, carbs, fat, fiber, image_url,
               is_favorite, COALESCE(prep_time, 0) + COALESCE(cook_time, 0) AS total_time
@@ -146,6 +170,18 @@ export async function loadContext(householdId: number, from: string, to: string)
       [householdId, from, to]
     ),
     pool.query('SELECT kroger_location_id FROM households WHERE id = $1', [householdId]),
+    pool.query(
+      `SELECT i.name, to_char(p.expiration_date, 'YYYY-MM-DD') AS expires_on,
+              GREATEST(0, p.expiration_date - $2::date) AS days_left
+       FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id
+       WHERE p.household_id = $1 AND NOT p.is_frozen AND p.expiration_date IS NOT NULL
+         AND p.expiration_date BETWEEN $2 AND $3
+         AND (p.is_staple OR COALESCE(p.quantity, 1) > 0)
+       ORDER BY p.expiration_date, p.id`,
+      [householdId, from, to]
+    ),
+    // Receipt prices stand in for store prices the household doesn't have.
+    getLatestLedgerPrices(householdId).catch(() => new Map<string, LedgerPrice>()),
   ]);
   const shelfTable: ShelfLifeRow[] = await loadShelfLifeTable().catch(() => []);
 
@@ -156,29 +192,60 @@ export async function loadContext(householdId: number, from: string, to: string)
   ));
   const cachedPrices = storeLocationId && terms.length
     ? await pool.query(
-      `SELECT term, product_id, COALESCE(promo_price, price) AS price
+      `SELECT term, product_id, COALESCE(promo_price, price) AS price,
+              (promo_price IS NOT NULL AND promo_price > 0 AND promo_price < price) AS on_sale
        FROM kroger_price_cache
        WHERE location_id = $1 AND term = ANY($2::text[])
          AND fetched_at > CURRENT_TIMESTAMP - INTERVAL '3 days'
          AND product_id IS NOT NULL AND COALESCE(promo_price, price) > 0`,
       [storeLocationId, terms]
     )
-    : { rows: [] as Array<{ term: string; product_id: string; price: string | number }> };
-  const pricesByTerm = new Map<string, IngredientPrice>(
-    cachedPrices.rows.map((row) => [row.term, { productId: row.product_id, price: Number(row.price) }])
+    : { rows: [] as Array<{ term: string; product_id: string; price: string | number; on_sale: boolean }> };
+  const pricesByTerm = new Map(
+    cachedPrices.rows.map((row) => [row.term, { productId: row.product_id, price: Number(row.price), onSale: !!row.on_sale }])
   );
   const ingredientPrices = new Map<string, IngredientPrice>();
+  const onSale = new Set<string>();
+  const displayNames = new Map<string, string>();
+  let storePriced = 0;
+  let receiptPriced = 0;
   for (const row of ingRes.rows) {
-    const term = krogerSearchTerm(row.name);
-    const price = term ? pricesByTerm.get(term) : undefined;
     const key = norm(row.name);
-    if (price && !ingredientPrices.has(key)) ingredientPrices.set(key, price);
+    if (!displayNames.has(key)) displayNames.set(key, String(row.name).trim().toLowerCase());
+    if (ingredientPrices.has(key)) continue;
+    const term = krogerSearchTerm(row.name);
+    const store = term ? pricesByTerm.get(term) : undefined;
+    if (store) {
+      ingredientPrices.set(key, { productId: store.productId, price: store.price });
+      if (store.onSale) onSale.add(key);
+      storePriced++;
+      continue;
+    }
+    const paid = ledger.get(key);
+    if (paid && paid.price > 0) {
+      ingredientPrices.set(key, { productId: `receipt:${key}`, price: paid.price });
+      receiptPriced++;
+    }
   }
+  const priceSource: PriceSource = storePriced && receiptPriced ? 'mixed'
+    : storePriced ? 'store' : receiptPriced ? 'receipt' : 'none';
 
   const longLife = new Set<string>();
+  const perishables = new Set<string>();
   for (const row of ingRes.rows) {
     const days = shelfLifeDaysFrom(shelfTable, row.name, row.category);
-    if (days !== null && days >= LONG_LIFE_DAYS) longLife.add(norm(row.name));
+    if (days === null) continue;
+    if (days >= LONG_LIFE_DAYS) longLife.add(norm(row.name));
+    else if (days <= PERISHABLE_DAYS) perishables.add(norm(row.name));
+  }
+
+  // Rows come soonest first, so the first lot seen per ingredient is the one to rescue.
+  const expiringSoon = new Map<string, ExpiringItem>();
+  for (const row of expiringRes.rows) {
+    const key = norm(row.name);
+    if (!expiringSoon.has(key)) {
+      expiringSoon.set(key, { expiresOn: row.expires_on, daysUntilExpiry: Number(row.days_left), name: String(row.name) });
+    }
   }
 
   const ingredientsByRecipe = new Map<number, string[]>();
@@ -245,6 +312,11 @@ export async function loadContext(householdId: number, from: string, to: string)
     recentlyCooked: new Set(historyRes.rows.map((r) => r.recipe_id)),
     existing,
     longLife,
+    expiringSoon,
+    perishables,
+    onSale,
+    priceSource,
+    displayNames,
   };
 }
 
@@ -314,6 +386,7 @@ function daysBetween(a: string, b: string) {
 }
 
 const EMPTY_SET: Set<string> = new Set();
+const EMPTY_EXPIRING: Map<string, ExpiringItem> = new Map();
 
 const fallbackPrices = new WeakMap<PlannerContext, number | null>();
 /**
@@ -333,6 +406,21 @@ export function fallbackPrice(ctx: PlannerContext): number | null {
   return median;
 }
 
+// Waste terms (all rewards, so they lower the score).
+/** Reward for the first meal that uses an expiring item before it expires... */
+const EXPIRY_REWARD = 1.2;
+/** ...plus this much per day sooner than EXPIRY_URGENT_DAYS that it expires. */
+const EXPIRY_URGENCY_PER_DAY = 0.25;
+const EXPIRY_URGENT_DAYS = 5;
+/** Per day into the plan, for each meal using an expiring item: use it early, not on its last day. */
+const EXPIRY_LATE_PER_DAY = 0.01;
+/** Reward for a bought perishable's second and third meal in the same week. */
+const PERISHABLE_REUSE = [0, 0, 0.35, 0.15];
+const SALE_REWARD = 0.2;
+
+export const expiryUrgency = (item: ExpiringItem) =>
+  EXPIRY_REWARD + Math.max(0, (EXPIRY_URGENT_DAYS - item.daysUntilExpiry) * EXPIRY_URGENCY_PER_DAY);
+
 interface DayAgg { count: number; calories: number; protein: number; fiber: number; carbs: number; fat: number }
 interface Refs { ingredients: Map<string, number>; products: Map<string, { count: number; price: number }> }
 
@@ -348,7 +436,13 @@ interface Refs { ingredients: Map<string, number>; products: Map<string, { count
 export class PlanScorer {
   private readonly shares: number;
   private readonly longLife: Set<string>;
-  private readonly recipeShopping = new Map<number, { buy: string[]; cost: string[] }>();
+  private readonly recipeShopping = new Map<number, { buy: string[]; cost: string[]; expiring: string[] }>();
+  private readonly expiringSoon: Map<string, ExpiringItem>;
+  private readonly perishables: Set<string>;
+  private readonly onSale: Set<string>;
+  /** Meals using each expiring item on or before its expiry date. */
+  private expiringUses = new Map<string, number>();
+  private waste = 0;
   private days = new Map<string, DayAgg>();
   private dayPenalty = 0;
   private fit = 0;
@@ -369,6 +463,9 @@ export class PlanScorer {
     this.shares = goals.meal_slots.reduce((s, slot) => s + CALORIE_SHARE[slot], 0);
     this.fallback = fallbackPrice(ctx);
     this.longLife = ctx.longLife ?? EMPTY_SET;
+    this.expiringSoon = ctx.expiringSoon ?? EMPTY_EXPIRING;
+    this.perishables = ctx.perishables ?? EMPTY_SET;
+    this.onSale = ctx.onSale ?? EMPTY_SET;
     this.planDateSet = new Set(planDates(goals));
   }
 
@@ -378,7 +475,7 @@ export class PlanScorer {
   }
 
   total(): number {
-    let penalty = this.dayPenalty + this.fit + this.variety;
+    let penalty = this.dayPenalty + this.fit + this.variety + this.waste;
     penalty += (this.goals.budget_amount ? 0.04 : 0.015) * this.items;
     // Budget pressure uses the full estimate, unpriced items included, so a
     // recipe doesn't look cheap just because its ingredients have no price.
@@ -414,6 +511,23 @@ export class PlanScorer {
     if (!meal.existing_id) this.fit += sign * this.mealFit(meal, r);
     this.applyVariety(meal, r, sign);
     this.applyShopping(meal, r, sign);
+    this.applyExpiring(meal, r, sign);
+  }
+
+  /** The rescue reward goes to the first timely use of each expiring item (ref-counted, so order doesn't matter). */
+  private applyExpiring(meal: PlanMeal, r: RecipeInfo, sign: 1 | -1) {
+    const { expiring } = this.shopping(r);
+    if (expiring.length === 0) return;
+    const day = daysBetween(this.goals.start_date, meal.date);
+    for (const ing of expiring) {
+      const item = this.expiringSoon.get(ing)!;
+      if (meal.date > item.expiresOn) continue;
+      const n = (this.expiringUses.get(ing) ?? 0) + sign;
+      if (n === 0) this.expiringUses.delete(ing); else this.expiringUses.set(ing, n);
+      if (n === 1 && sign > 0) this.waste -= expiryUrgency(item);
+      if (n === 0 && sign < 0) this.waste += expiryUrgency(item);
+      this.waste += sign * EXPIRY_LATE_PER_DAY * Math.max(0, day);
+    }
   }
 
   private mealFit(meal: PlanMeal, r: RecipeInfo) {
@@ -477,14 +591,15 @@ export class PlanScorer {
     let s = this.recipeShopping.get(r.id);
     if (!s) {
       const buy = r.ingredients.filter((i) => !this.ctx.onHand.has(i));
-      s = { buy, cost: buy.filter((i) => shoppingTerm(i)) };
+      const expiring = r.ingredients.filter((i) => this.expiringSoon.has(i));
+      s = { buy, cost: buy.filter((i) => shoppingTerm(i)), expiring };
       this.recipeShopping.set(r.id, s);
     }
     return s;
   }
 
   private block(meal: PlanMeal, ingredient: string) {
-    return this.longLife.has(ingredient) ? 'plan' : String(Math.floor(daysBetween(this.goals.start_date, meal.date) / 7));
+    return shoppingBlock(this.goals, this.ctx, meal, ingredient);
   }
 
   private applyShopping(meal: PlanMeal, r: RecipeInfo, sign: 1 | -1) {
@@ -496,6 +611,10 @@ export class PlanScorer {
         const n = (block.get(ing) ?? 0) + sign;
         if (n === 0 && sign < 0) this.items--;
         if (n === 1 && sign > 0) this.items++;
+        // Count after adding, count before removing: the use this meal adds or takes away.
+        const nth = sign > 0 ? n : n + 1;
+        if (nth === 1 && this.onSale.has(ing)) this.waste -= sign * SALE_REWARD;
+        if (nth < PERISHABLE_REUSE.length && this.perishables.has(ing)) this.waste -= sign * PERISHABLE_REUSE[nth];
         if (n === 0) block.delete(ing); else block.set(ing, n);
         this.buyBlocks.set(key, block);
       }
@@ -710,7 +829,7 @@ export function generatePlan(
     );
   }
 
-  return { meals: sortMeals(meals), warnings, suggestStaples };
+  return { meals: withReasons(sortMeals(meals), goals, ctx), warnings, suggestStaples };
 }
 
 export function sortMeals(meals: PlanMeal[]) {
@@ -731,13 +850,125 @@ export function alternatives(
   return scored.slice(0, limit).map((s) => s.recipe.id);
 }
 
+// ---------- Explaining the plan ----------
+
+const MAX_REASONS = 2;
+
+const displayName = (ctx: PlannerContext, key: string) => ctx.displayNames?.get(key) ?? key;
+
+/** Shopping block for an ingredient: the 7-day week, or the whole plan for long-life staples. */
+function shoppingBlock(goals: PlannerGoals, ctx: PlannerContext, meal: PlanMeal, ingredient: string) {
+  return ctx.longLife?.has(ingredient) ? 'plan' : String(Math.floor(daysBetween(goals.start_date, meal.date) / 7));
+}
+
+/** What the plan rescues, shares and saves, worked out the same way PlanScorer counts it. */
+function wasteReport(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext) {
+  const expiring = ctx.expiringSoon;
+  const perishables = ctx.perishables ?? EMPTY_SET;
+  const onSale = ctx.onSale ?? EMPTY_SET;
+
+  // How many new meals buy each perishable, per shopping block.
+  const buyCounts = new Map<string, number>();
+  for (const meal of meals) {
+    if (meal.existing_id) continue;
+    for (const ing of ctx.recipes.get(meal.recipe_id)?.ingredients ?? []) {
+      if (ctx.onHand.has(ing) || !perishables.has(ing)) continue;
+      const k = `${shoppingBlock(goals, ctx, meal, ing)}|${ing}`;
+      buyCounts.set(k, (buyCounts.get(k) ?? 0) + 1);
+    }
+  }
+
+  const expiringUsed = new Set<string>();
+  const shared = new Set<string>();
+  const pantryProducts = new Set<string>();
+  let pantrySavings = 0;
+  const reasons: string[][] = meals.map((meal) => {
+    const r = ctx.recipes.get(meal.recipe_id);
+    if (!r) return [];
+    const out: string[] = [];
+    let rescued: string | null = null;
+    let sharedName: string | null = null;
+    let sale = false;
+    for (const ing of r.ingredients) {
+      const item = expiring?.get(ing);
+      if (item && meal.date <= item.expiresOn) {
+        expiringUsed.add(item.name);
+        rescued ??= item.name;
+      }
+      if (meal.existing_id) continue;
+      if (ctx.onHand.has(ing)) {
+        // Already in the kitchen: what it would have cost, once per product per block.
+        const price = shoppingTerm(ing) ? ctx.ingredientPrices.get(ing) : undefined;
+        const k = price && `${shoppingBlock(goals, ctx, meal, ing)}|${price.productId}`;
+        if (price && k && !pantryProducts.has(k)) {
+          pantryProducts.add(k);
+          pantrySavings += price.price;
+        }
+        continue;
+      }
+      if (onSale.has(ing)) sale = true;
+      if ((buyCounts.get(`${shoppingBlock(goals, ctx, meal, ing)}|${ing}`) ?? 0) >= 2) {
+        shared.add(displayName(ctx, ing));
+        sharedName ??= displayName(ctx, ing);
+      }
+    }
+    if (rescued) out.push(`Uses expiring ${rescued}`);
+    if (sharedName) out.push(`Shares ${sharedName}`);
+    if (sale) out.push('On sale');
+    return out.slice(0, MAX_REASONS);
+  });
+
+  return {
+    reasons,
+    expiring_items_used: [...expiringUsed],
+    shared_perishables: [...shared],
+    pantry_savings_estimate: Math.round(pantrySavings * 100) / 100,
+  };
+}
+
+/** The meals with their reasons attached (a copy; any reasons passed in are replaced). */
+export function withReasons(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext): PlanMeal[] {
+  const { reasons } = wasteReport(meals, goals, ctx);
+  return meals.map((meal, i) => {
+    const { reasons: _old, ...rest } = meal;
+    return reasons[i].length ? { ...rest, reasons: reasons[i] } : rest;
+  });
+}
+
+export interface PlanSummary {
+  days: DayTotals[];
+  avg_calories: number;
+  avg_protein: number;
+  avg_fiber: number;
+  avg_carbs: number;
+  avg_fat: number;
+  calorie_target: number | null;
+  days_on_target: number;
+  planned_days: number;
+  items_to_buy: number;
+  distinct_recipes: number;
+  estimated_grocery_cost: number;
+  priced_ingredients: number;
+  unpriced_ingredients: number;
+  estimated_unpriced_cost: number;
+  used_goals: Usable;
+  /** Expiring pantry items the plan uses before they go off. */
+  expiring_items_used: string[];
+  /** Perishables bought for the plan that go into 2+ meals in the same week. */
+  shared_perishables: string[];
+  /** Known prices (store or receipt) of what the plan uses from the pantry instead of buying. */
+  pantry_savings_estimate: number;
+  price_source: PriceSource;
+}
+
 /** Summary numbers for the review screen. */
-export function summarize(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext) {
+export function summarize(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerContext): PlanSummary {
   const usable = usableGoals(goals, ctx);
   const days = dayTotals(meals, goals, ctx, usable);
   const plannedDates = new Set(meals.map((m) => m.date));
   const plannedDays = days.filter((d) => plannedDates.has(d.date));
   const groceryCost = estimatePlanCost(meals, goals, ctx);
+  const waste = wasteReport(meals, goals, ctx);
   const avg = (key: keyof Pick<DayTotals, 'calories' | 'protein' | 'fiber' | 'carbs' | 'fat'>) =>
     plannedDays.length ? Math.round(plannedDays.reduce((s, d) => s + d[key], 0) / plannedDays.length) : 0;
   return {
@@ -757,6 +988,10 @@ export function summarize(meals: PlanMeal[], goals: PlannerGoals, ctx: PlannerCo
     unpriced_ingredients: groceryCost.unpriced_ingredients,
     estimated_unpriced_cost: groceryCost.unpriced_estimate,
     used_goals: usable,
+    expiring_items_used: waste.expiring_items_used,
+    shared_perishables: waste.shared_perishables,
+    pantry_savings_estimate: waste.pantry_savings_estimate,
+    price_source: ctx.priceSource ?? (ctx.ingredientPrices.size ? 'store' : 'none'),
   };
 }
 

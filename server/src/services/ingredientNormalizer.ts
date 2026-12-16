@@ -1,4 +1,4 @@
-// Cleans up messy ingredient entries with a small Claude call.
+// Cleans up messy ingredient entries with a small AI call.
 //
 // Recipes scraped from the web (schema.org JSON-LD) arrive as prose lines like
 // "Half a cucumber, peeled, seeded and cut into 1/8-inch sticks" or "Kosher
@@ -7,9 +7,7 @@
 // pantry matching and "make with what I have". This pass turns each entry into
 // a clean shoppable name plus quantity/unit/notes. Claude-based imports
 // (video captions, photos) already produce clean entries and skip this.
-import Anthropic from '@anthropic-ai/sdk';
-
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+import { completeText, isAiConfigured } from './aiProvider';
 
 export interface IngredientEntry {
   name: string;
@@ -56,17 +54,14 @@ Rules:
  */
 export async function normalizeIngredients<T extends IngredientEntry>(ingredients: T[]): Promise<T[] | CleanIngredient[]> {
   if (!ingredients.length || !ingredients.some(looksMessy)) return ingredients;
-  if (!process.env.ANTHROPIC_API_KEY) return ingredients;
+  if (!isAiConfigured()) return ingredients;
   try {
-    const response = await anthropic.messages.create({
-      model: 'claude-haiku-5-5',
-      max_tokens: 4000,
-      system: SYSTEM,
-      messages: [{ role: 'user', content: JSON.stringify(ingredients) }],
+    const reply = await completeText({
+      tier: 'fast',
+      maxTokens: 4000,
+      prompt: `${SYSTEM}\n\n<ingredients>\n${JSON.stringify(ingredients)}\n</ingredients>`,
     });
-    const text = response.content.find((b) => b.type === 'text');
-    if (!text || text.type !== 'text') return ingredients;
-    const match = text.text.match(/\[[\s\S]*\]/);
+    const match = reply.match(/\[[\s\S]*\]/);
     if (!match) return ingredients;
     const cleaned = JSON.parse(match[0]) as IngredientEntry[];
     if (!Array.isArray(cleaned) || cleaned.length !== ingredients.length) return ingredients;

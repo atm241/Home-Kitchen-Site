@@ -1,16 +1,33 @@
 // Daily per-household caps on the AI calls users can trigger directly.
 //
-// Every household shares the server owner's Anthropic key, so without a cap
+// Every household shares the server owner's AI key, so without a cap
 // one account (or a runaway Shortcut) could import hundreds of videos and
 // run up the bill. Cheap background calls (categorizing, ingredient cleanup)
 // are not capped; they only happen as a side effect of an import.
 //
 // Limits are a rolling 24 hours, overridable per kind in .env, e.g.
 // AI_DAILY_LIMIT_VIDEO=40. Set a limit to 0 to switch that feature off.
+//
+// A local Ollama model costs nothing per call, so with AI_PROVIDER=ollama a
+// kind is uncapped unless its AI_DAILY_LIMIT_* is set explicitly.
 import pool, { releaseClient } from '../config/database';
-import { ImportError } from './videoRecipeImporter';
+import { isCloudMode } from '../config/deployment';
+import { ImportError } from './importError';
+import { getAiProviderName } from './aiProvider';
+import { getHouseholdSubscriptionStatus } from './stripeService';
 
 export type AiKind = 'video' | 'photo' | 'receipt';
+
+export interface AiUsageKindSummary {
+  used: number;
+  limit: number;
+}
+
+export interface AiUsageSummary {
+  video: AiUsageKindSummary;
+  photo: AiUsageKindSummary;
+  receipt: AiUsageKindSummary;
+}
 
 // First key of the two-part advisory lock; the household id is the second.
 const AI_QUOTA_LOCK = 7311;
@@ -27,10 +44,42 @@ const LABELS: Record<AiKind, string> = {
   receipt: 'receipt scans',
 };
 
-export function dailyLimit(kind: AiKind): number {
+function limitOverride(kind: AiKind): number | null {
   const raw = process.env[`AI_DAILY_LIMIT_${kind.toUpperCase()}`];
   const parsed = raw === undefined || raw === '' ? NaN : Number(raw);
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : DEFAULT_LIMITS[kind];
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : null;
+}
+
+export function dailyLimit(kind: AiKind): number {
+  return limitOverride(kind) ?? DEFAULT_LIMITS[kind];
+}
+
+/** True when calls of this kind aren't counted at all (free local model, no explicit cap). */
+export function isUncapped(kind: AiKind): boolean {
+  return getAiProviderName() === 'ollama' && limitOverride(kind) === null;
+}
+
+/** Rolling 24-hour AI usage counts and daily limits per kind for a household. */
+export async function getAiUsageSummary(householdId: number): Promise<AiUsageSummary> {
+  const result = await pool.query(
+    `SELECT kind, COUNT(*)::int AS used
+     FROM ai_usage
+     WHERE household_id = $1
+       AND created_at > CURRENT_TIMESTAMP - INTERVAL '24 hours'
+     GROUP BY kind`,
+    [householdId]
+  );
+
+  const counts: Record<string, number> = {};
+  for (const row of result.rows) {
+    counts[row.kind] = Number(row.used) || 0;
+  }
+
+  return {
+    video: { used: counts.video || 0, limit: dailyLimit('video') },
+    photo: { used: counts.photo || 0, limit: dailyLimit('photo') },
+    receipt: { used: counts.receipt || 0, limit: dailyLimit('receipt') },
+  };
 }
 
 /**
@@ -40,6 +89,16 @@ export function dailyLimit(kind: AiKind): number {
  * capped too.
  */
 export async function reserveAiCall(householdId: number, kind: AiKind): Promise<void> {
+  if (isCloudMode()) {
+    const sub = await getHouseholdSubscriptionStatus(householdId);
+    if (!sub.active) {
+      throw new ImportError(
+        'Your Simmer Cloud trial has ended. Subscribe in Account → Hosting & Plan to keep using AI imports, or export your data anytime to self-host for free.',
+        402
+      );
+    }
+  }
+  if (isUncapped(kind)) return;
   const limit = dailyLimit(kind);
   const client = await pool.connect();
   let reserved = false;

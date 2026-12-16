@@ -4,6 +4,8 @@ import { accountApi, authApi, errorMessage, setToken } from '../../services/api'
 import { useAuth } from '../../context/AuthContext';
 import Icon from '../Icon/Icon';
 import layout from '../Layout/Layout.module.css';
+import PushAlertsSection from './PushAlertsSection';
+import CloudPlanSection from './CloudPlanSection';
 import styles from './AccountDialog.module.css';
 
 // Signing out other devices, downloading your data, deleting your account.
@@ -73,6 +75,9 @@ const AccountDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       <div className={layout.modalContent} onClick={(e) => e.stopPropagation()}>
         <h2>Your data &amp; devices</h2>
 
+        <CloudPlanSection />
+        <PushAlertsSection />
+
         <section className={styles.section}>
           <h3>Signed-in devices</h3>
           <p className={layout.passwordHint}>
@@ -88,9 +93,22 @@ const AccountDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <p className={layout.passwordHint}>
             Every recipe, meal plan, pantry and grocery list in your household, as one file.
           </p>
-          <button className="btn btn-secondary" onClick={downloadData} disabled={busy !== null}>
-            <Icon name="download" size={16} /> {busy === 'export' ? 'Preparing…' : 'Download'}
-          </button>
+          <div className={styles.dataActions}>
+            <button className="btn btn-secondary" onClick={downloadData} disabled={busy !== null}>
+              <Icon name="download" size={16} /> {busy === 'export' ? 'Preparing…' : 'Download'}
+            </button>
+            <button
+              type="button"
+              className={styles.migrateLink}
+              onClick={() => {
+                onClose();
+                navigate('/import#migrate');
+              }}
+              disabled={busy !== null}
+            >
+              <Icon name="upload" size={15} /> Import from Paprika, Mealie, or Tandoor
+            </button>
+          </div>
         </section>
 
         <section className={styles.section}>

@@ -19,7 +19,9 @@ RUN npm ci --omit=dev
 
 COPY --from=build /app/dist ./dist
 
-# Migration runner + SQL files, applied on container start (see docker-compose)
+# Schema + migration runner + SQL files, applied on container start (see docker-compose)
+COPY schema.sql ./
+COPY init-db.js ./
 COPY migrate.js ./
 COPY migrations ./migrations
 

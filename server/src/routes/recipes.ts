@@ -1,10 +1,7 @@
 import express, { Request, Response } from 'express';
-import path from 'path';
-import fs from 'fs';
-import crypto from 'crypto';
 import pool, { releaseClient } from '../config/database';
 import { belongsToHousehold } from '../utils/ownership';
-import { UPLOADS_DIR, ensureUploadsDir } from '../config/uploads';
+import { saveUploadedImage, deleteUploadedImage, isManagedUploadUrl } from '../services/storageAdapter';
 import { importFromLink, ImportError, insertRecipe } from '../services/linkImport';
 import { getPantryCoverage } from '../services/savedRecipeRecommender';
 import { categorizeIngredient } from '../services/ingredientCategorizer';
@@ -14,6 +11,12 @@ import { reserveAiCall } from '../services/aiQuota';
 import { cleanText } from '../utils/cleanText';
 import { BUDGET_STAPLES, STAPLES_DESCRIPTION } from '../data/budgetStaples';
 import { triggerPricePrefetch } from '../services/pricePrefetch';
+import { detectImageType } from '../utils/imageMagic';
+import {
+  MAX_ARCHIVE_BYTES,
+  RequestedArchiveFormat,
+  parseRecipeArchive,
+} from '../services/migrationImporters';
 
 const router = express.Router();
 
@@ -23,6 +26,21 @@ const ALLOWED_IMAGE_TYPES: Record<string, string> = {
   'image/gif': 'gif',
   'image/webp': 'webp',
 };
+
+// Uploaded photos live on disk, not in the database, so a recipe that's
+// deleted or given a new photo would leave its old file behind forever.
+// Another recipe can share the same file (a shared link imported into a
+// second household), so only delete it once nothing points at it.
+async function deleteUploadIfUnused(imageUrl: string | null | undefined): Promise<void> {
+  if (!imageUrl || !isManagedUploadUrl(imageUrl)) return;
+  try {
+    const inUse = await pool.query('SELECT 1 FROM recipes WHERE image_url = $1 LIMIT 1', [imageUrl]);
+    if (inUse.rows.length > 0) return;
+    await deleteUploadedImage(imageUrl);
+  } catch (error) {
+    console.error('Error cleaning up unused upload:', error);
+  }
+}
 
 // Upload a recipe photo (base64 JSON body). Saves to the uploads dir and
 // returns a root-relative path to store in recipes.image_url.
@@ -38,10 +56,7 @@ router.post('/upload-image', async (req: Request, res: Response) => {
     if (!image || typeof image !== 'string') {
       return res.status(400).json({ error: 'Image data is required' });
     }
-    const ext = typeof mediaType === 'string' && Object.prototype.hasOwnProperty.call(ALLOWED_IMAGE_TYPES, mediaType)
-      ? ALLOWED_IMAGE_TYPES[mediaType]
-      : null;
-    if (!ext) {
+    if (typeof mediaType !== 'string' || !Object.prototype.hasOwnProperty.call(ALLOWED_IMAGE_TYPES, mediaType)) {
       return res.status(400).json({ error: 'Unsupported image type' });
     }
 
@@ -50,12 +65,16 @@ router.post('/upload-image', async (req: Request, res: Response) => {
     if (buffer.length > 10 * 1024 * 1024) {
       return res.status(400).json({ error: 'Image too large (max 10MB)' });
     }
+    // The declared type is only a claim; an SVG or HTML page sent as
+    // image/jpeg must not end up served from /uploads.
+    const kind = detectImageType(buffer);
+    if (!kind || kind.mediaType !== mediaType) {
+      return res.status(400).json({ error: 'Invalid or unsupported image file' });
+    }
 
-    const filename = `recipe-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
-    ensureUploadsDir();
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), buffer);
+    const url = await saveUploadedImage(buffer, kind.ext, kind.mediaType);
 
-    res.status(201).json({ url: `/uploads/${filename}` });
+    res.status(201).json({ url });
   } catch (error) {
     console.error('Error uploading recipe image:', error);
     res.status(500).json({ error: 'Failed to upload image' });
@@ -301,6 +320,136 @@ router.post('/import-bulk', async (req: Request, res: Response) => {
   res.status(201).json({ imported, skipped, failed, results });
 });
 
+const ALLOWED_ARCHIVE_FORMATS = new Set<RequestedArchiveFormat>(['auto', 'paprika', 'mealie', 'tandoor']);
+
+// 1-click cookbook migration: import recipes from a Paprika (.paprikarecipes /
+// .paprikarecipe), Mealie (JSON or backup ZIP), or Tandoor (export ZIP or JSON).
+router.post('/import-archive', async (req: Request, res: Response) => {
+  try {
+    const { format = 'auto', filename, data_base64 } = req.body ?? {};
+    if (typeof data_base64 !== 'string' || !data_base64.trim()) {
+      return res.status(400).json({ error: 'Archive data (data_base64) is required' });
+    }
+    if (typeof format !== 'string' || !ALLOWED_ARCHIVE_FORMATS.has(format as RequestedArchiveFormat)) {
+      return res.status(400).json({ error: 'Unsupported archive format. Use auto, paprika, mealie, or tandoor.' });
+    }
+
+    const stripped = data_base64.trim().replace(/^data:[^;]+;base64,/i, '');
+    const buffer = Buffer.from(stripped, 'base64');
+    if (buffer.length === 0) {
+      return res.status(400).json({ error: 'Archive data is empty or invalid base64' });
+    }
+    if (buffer.length > MAX_ARCHIVE_BYTES) {
+      return res.status(400).json({ error: 'Archive too large (max 15MB)' });
+    }
+
+    const parsed = parseRecipeArchive(
+      buffer,
+      format as RequestedArchiveFormat,
+      typeof filename === 'string' ? filename : undefined
+    );
+
+    if (parsed.recipes.length === 0) {
+      const detail = parsed.parseErrors[0]?.error;
+      return res.status(400).json({
+        error: detail ? `Could not parse archive: ${detail}` : 'No recipes found in archive',
+      });
+    }
+
+    const householdId = req.householdId!;
+    const existingResult = await pool.query(
+      'SELECT LOWER(name) AS name_lower, source_url FROM recipes WHERE household_id = $1',
+      [householdId]
+    );
+    const seenNames = new Set<string>();
+    const seenUrls = new Set<string>();
+    for (const row of existingResult.rows) {
+      if (row.name_lower) seenNames.add(String(row.name_lower).trim());
+      if (row.source_url) seenUrls.add(String(row.source_url).trim());
+    }
+
+    const report: Array<{ id?: number; name: string; status: 'imported' | 'skipped' | 'failed'; error?: string }> = [];
+    let imported = 0;
+    let skipped = 0;
+    let failed = 0;
+
+    for (const err of parsed.parseErrors) {
+      failed++;
+      report.push({ name: err.name, status: 'failed', error: err.error });
+    }
+
+    for (const recipe of parsed.recipes) {
+      const nameKey = recipe.name.trim().toLowerCase();
+      const urlKey = recipe.source_url?.trim();
+      if ((urlKey && seenUrls.has(urlKey)) || seenNames.has(nameKey)) {
+        skipped++;
+        report.push({ name: recipe.name, status: 'skipped' });
+        continue;
+      }
+
+      let imageUrl: string | undefined;
+      try {
+        if (recipe.photo) {
+          const verified = detectImageType(recipe.photo.bytes);
+          if (verified) {
+            imageUrl = await saveUploadedImage(recipe.photo.bytes, verified.ext, verified.mediaType);
+          }
+        }
+
+        const recipeId = await insertRecipe(householdId, {
+          name: recipe.name,
+          description: recipe.description,
+          category: recipe.category,
+          trustedCategory: false,
+          servings: recipe.servings,
+          prep_time: recipe.prep_time,
+          cook_time: recipe.cook_time,
+          instructions: recipe.instructions,
+          calories: recipe.calories,
+          protein: recipe.protein,
+          carbs: recipe.carbs,
+          fat: recipe.fat,
+          fiber: recipe.fiber,
+          image_url: imageUrl,
+          source_url: recipe.source_url,
+          source_platform: 'web',
+          personal_notes: recipe.personal_notes,
+          dietary_tags: recipe.dietary_tags,
+          ingredients: recipe.ingredients,
+        });
+
+        seenNames.add(nameKey);
+        if (urlKey) seenUrls.add(urlKey);
+        imported++;
+        report.push({ id: recipeId, name: recipe.name, status: 'imported' });
+      } catch (err) {
+        if (imageUrl) {
+          await deleteUploadedImage(imageUrl).catch(() => {});
+        }
+        failed++;
+        console.error(`Archive import failed for "${recipe.name}":`, (err as Error).message);
+        report.push({ name: recipe.name, status: 'failed', error: 'Failed to save recipe' });
+      }
+    }
+
+    if (imported > 0) triggerPricePrefetch();
+    console.log(`📚 Archive import (${parsed.format}): ${imported} imported, ${skipped} skipped, ${failed} failed`);
+    res.status(200).json({
+      format: parsed.format,
+      imported,
+      skipped,
+      failed,
+      recipes: report,
+    });
+  } catch (error) {
+    if (error instanceof ImportError) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    console.error('Error importing recipe archive:', error);
+    res.status(500).json({ error: 'Failed to import recipe archive' });
+  }
+});
+
 // Update recipe
 router.put('/:id', async (req: Request, res: Response) => {
   const client = await pool.connect();
@@ -365,6 +514,7 @@ router.put('/:id', async (req: Request, res: Response) => {
     }
 
     await client.query('COMMIT');
+    if (image_url !== e.image_url) await deleteUploadIfUnused(e.image_url);
 
     const result = await pool.query(
       RECIPE_SELECT + ' WHERE r.id = $1 GROUP BY r.id', [id]
@@ -401,7 +551,10 @@ router.delete('/:id', async (req: Request, res: Response) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: 'Invalid ID' });
-    await pool.query('DELETE FROM recipes WHERE id = $1 AND household_id = $2', [id, req.householdId]);
+    const deleted = await pool.query(
+      'DELETE FROM recipes WHERE id = $1 AND household_id = $2 RETURNING image_url', [id, req.householdId]
+    );
+    if (deleted.rows.length > 0) await deleteUploadIfUnused(deleted.rows[0].image_url);
     res.json({ message: 'Recipe deleted successfully' });
   } catch (error) {
     console.error('Error deleting recipe:', error);

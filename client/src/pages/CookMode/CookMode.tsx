@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { recipesApi } from '../../services/api';
 import { Recipe } from '../../types';
 import Icon from '../../components/Icon/Icon';
+import CookCompleteDialog from '../../components/CookCompleteDialog/CookCompleteDialog';
 import styles from './CookMode.module.css';
 
 // Finds the first duration in a step ("simmer for 10 minutes", "bake 1 hr")
@@ -73,6 +74,7 @@ const CookMode: React.FC = () => {
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [timers, setTimers] = useState<Timer[]>([]);
   const [now, setNow] = useState(Date.now());
+  const [finishing, setFinishing] = useState(false);
   const touchStart = useRef<number | null>(null);
 
   useWakeLock();
@@ -89,7 +91,9 @@ const CookMode: React.FC = () => {
     setIndex(i => Math.min(Math.max(i + delta, 0), lastIndex));
   }, [lastIndex]);
 
+  // The finish dialog has its own keys (typing amounts, Escape to close).
   useEffect(() => {
+    if (finishing) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); go(1); }
       if (e.key === 'ArrowLeft') go(-1);
@@ -97,7 +101,7 @@ const CookMode: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [go, id, navigate]);
+  }, [go, id, navigate, finishing]);
 
   // Tick once a second only while a timer is running.
   useEffect(() => {
@@ -148,7 +152,7 @@ const CookMode: React.FC = () => {
   return (
     <div
       className={styles.page}
-      onTouchStart={(e) => { touchStart.current = e.touches[0].clientX; }}
+      onTouchStart={(e) => { touchStart.current = finishing ? null : e.touches[0].clientX; }}
       onTouchEnd={(e) => {
         if (touchStart.current === null) return;
         const dx = e.changedTouches[0].clientX - touchStart.current;
@@ -239,11 +243,20 @@ const CookMode: React.FC = () => {
             {index === 0 ? "Let's cook" : 'Next'} <Icon name="chevronRight" size={18} />
           </button>
         ) : (
-          <button className={`btn btn-primary ${styles.next}`} onClick={() => navigate(`/recipes/${id}`)}>
+          <button className={`btn btn-primary ${styles.next}`} onClick={() => setFinishing(true)}>
             <Icon name="check" size={18} /> Finished
           </button>
         )}
       </footer>
+
+      {finishing && (
+        <CookCompleteDialog
+          recipe={recipe}
+          servingsCooked={recipe.servings || 1}
+          onClose={() => setFinishing(false)}
+          onLogged={(message) => navigate(`/recipes/${id}`, { state: { cookLogged: message } })}
+        />
+      )}
     </div>
   );
 };

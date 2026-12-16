@@ -1,27 +1,24 @@
-import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
+import axios, { AxiosRequestConfig } from 'axios';
 import * as cheerio from 'cheerio';
-import Anthropic from '@anthropic-ai/sdk';
-import { UPLOADS_DIR, ensureUploadsDir } from '../config/uploads';
+import { safeFetch } from '../utils/safeFetch';
+import { detectImageType } from '../utils/imageMagic';
+import { saveUploadedImage } from './storageAdapter';
 import { scrapeRecipe } from './recipeScraper';
 import { normalizeIngredients } from './ingredientNormalizer';
 import { ParsedRecipe, RECIPE_JSON_SHAPE, RECIPE_JSON_RULES, parseRecipeResponse } from './recipeJson';
 import { reserveAiCall } from './aiQuota';
-import { createSafeHttp } from '../utils/safeHttp';
+import { completeText, visionText } from './aiProvider';
+import { ImportError } from './importError';
 
-// Sonnet 5.5 turns captions into recipes well at half Opus's price. Set
-// VIDEO_IMPORT_MODEL=claude-opus-5-5 in .env if results get worse.
-const VIDEO_MODEL = process.env.VIDEO_IMPORT_MODEL || 'claude-sonnet-5-5';
+export { ImportError };
 
 // Turns a shared cooking-video link (TikTok, YouTube, Instagram) into a recipe.
 //
 // Cheapest source first: the creator's caption or description usually has the
 // full recipe. If the caption points at a recipe blog, that page is scraped
 // instead. YouTube's spoken transcript is the fallback when the caption is thin.
-// Claude turns whatever text we found into the app's recipe shape.
-
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+// The AI provider's "smart" model (see aiProvider) turns whatever text we
+// found into the app's recipe shape.
 
 /** Where a recipe came from. 'simmer' marks the built-in budget staples. */
 export type Platform = 'tiktok' | 'youtube' | 'instagram' | 'web' | 'simmer';
@@ -33,19 +30,54 @@ export interface ImportedRecipe extends ParsedRecipe {
   imageUrl?: string;
 }
 
-/** An import failure with a message that's safe to show the user. */
-export class ImportError extends Error {
-  constructor(message: string, public status = 422) {
-    super(message);
+export interface MediaWorkerFrame {
+  timestamp_sec: number;
+  image_base64: string;
+  media_type: string;
+}
+
+export interface MediaWorkerResult {
+  title?: string | null;
+  author?: string | null;
+  description?: string | null;
+  transcript?: string | null;
+  frames?: MediaWorkerFrame[];
+  thumbnail_base64?: string | null;
+}
+
+/**
+ * Call the optional self-hosted media worker (`MEDIA_WORKER_URL/extract`) to
+ * download a video with yt-dlp, transcribe its audio, and capture keyframes.
+ * Returns null if the worker is not configured or fails.
+ */
+export async function fetchFromMediaWorker(url: string): Promise<MediaWorkerResult | null> {
+  const baseUrl = (process.env.MEDIA_WORKER_URL || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) return null;
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const secret = (process.env.MEDIA_WORKER_SECRET || '').trim();
+  if (secret) headers.Authorization = `Bearer ${secret}`;
+
+  try {
+    const res = await axios.post<MediaWorkerResult>(
+      `${baseUrl}/extract`,
+      { url },
+      { headers, timeout: 120000 }
+    );
+    return res.data && typeof res.data === 'object' ? res.data : null;
+  } catch (error) {
+    console.error('Media worker extraction failed:', (error as Error).message);
+    return null;
   }
 }
 
-// Identify honestly as this app rather than posing as a browser or crawler.
-// Thumbnails and short-link redirects can point anywhere, so this uses the
-// client that refuses private network addresses.
-const http = createSafeHttp({
-  headers: { 'User-Agent': 'SimmerRecipeImporter/1.0', 'Accept-Language': 'en-US,en;q=0.9' },
-});
+// Every fetch goes through safeFetch: shared links, caption links, transcript
+// URLs and thumbnails all come from users or the pages they point at.
+// safeFetch identifies honestly as this app rather than posing as a browser.
+const http = {
+  get: <T = any>(url: string, config: AxiosRequestConfig = {}) =>
+    safeFetch<T>(url, { ...config, headers: { 'Accept-Language': 'en-US,en;q=0.9', ...config.headers } }),
+};
 
 export function detectPlatform(url: string): Platform {
   let host: string;
@@ -70,9 +102,10 @@ export function extractUrl(text: string): string | null {
 // them gives a stable URL to dedupe on.
 async function resolveRedirects(url: string): Promise<string> {
   try {
+    // Streamed so only the headers are read; the page body is thrown away.
     const res = await http.get(url, { responseType: 'stream' });
     res.data.destroy();
-    return res.request?.res?.responseUrl || url;
+    return res.finalUrl;
   } catch {
     return url;
   }
@@ -243,22 +276,6 @@ function recipeLinksIn(text: string): string[] {
     .slice(0, 2);
 }
 
-// Billing and key problems are the household's to fix, so say so plainly
-// instead of a generic "import failed".
-async function callClaude(params: Anthropic.MessageCreateParamsNonStreaming): Promise<Anthropic.Message> {
-  try {
-    return await anthropic.messages.create(params);
-  } catch (error) {
-    if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
-      throw new ImportError('The Anthropic API key on the server is missing or invalid. Check ANTHROPIC_API_KEY.', 503);
-    }
-    if (error instanceof Anthropic.BadRequestError && /credit balance/i.test(error.message)) {
-      throw new ImportError('The Anthropic account is out of credits. Add credits in the Anthropic Console, then try again.', 503);
-    }
-    throw error;
-  }
-}
-
 async function recipeFromVideoText(video: VideoText, platform: Platform): Promise<ParsedRecipe | null> {
   const parts = [
     video.title && `Video title: ${video.title}`,
@@ -268,13 +285,10 @@ async function recipeFromVideoText(video: VideoText, platform: Platform): Promis
   ].filter(Boolean);
   if (parts.length === 0) return null;
 
-  const message = await callClaude({
-    model: VIDEO_MODEL,
-    max_tokens: 8000,
-    messages: [
-      {
-        role: 'user',
-        content: `Below is the text from a ${platform} cooking video. Turn it into a recipe as JSON.
+  const reply = await completeText({
+    tier: 'smart',
+    maxTokens: 8000,
+    prompt: `Below is the text from a ${platform} cooking video. Turn it into a recipe as JSON.
 Return ONLY a JSON object with no other text, in exactly this shape:
 ${RECIPE_JSON_SHAPE}
 
@@ -289,31 +303,104 @@ ${RECIPE_JSON_RULES}
 <video_text>
 ${parts.join('\n\n')}
 </video_text>`,
-      },
-    ],
   });
 
-  const recipe = parseRecipeResponse(message);
+  const recipe = parseRecipeResponse(reply);
   // A name with no ingredients isn't a usable recipe.
   return recipe && recipe.ingredients.length > 0 ? recipe : null;
 }
 
+async function recipeFromMediaWorker(
+  worker: MediaWorkerResult,
+  existingVideo: VideoText | undefined,
+  platform: Platform
+): Promise<ParsedRecipe | null> {
+  const title = existingVideo?.title || worker.title || undefined;
+  const author = existingVideo?.author || worker.author || undefined;
+  const caption = existingVideo?.caption || worker.description || undefined;
+  const transcript = worker.transcript || existingVideo?.transcript || undefined;
+
+  const parts = [
+    title && `Video title: ${title}`,
+    author && `Creator: ${author}`,
+    caption && `Caption / description:\n${caption}`,
+    transcript && `Spoken transcript:\n${transcript}`,
+  ].filter(Boolean);
+
+  const usableFrame = (worker.frames || []).find(
+    (f) => f && typeof f.image_base64 === 'string' && f.image_base64.trim().length > 0
+  );
+  const transcriptIsThin = !transcript || transcript.trim().length < 80;
+
+  if (parts.length === 0 && !usableFrame) return null;
+
+  const baseRules = `Return ONLY a JSON object with no other text, in exactly this shape:
+${RECIPE_JSON_SHAPE}
+
+Rules:
+- Use only ingredients the creator mentions or shows; never add ones they didn't
+- If the creator gives an ingredient without an amount, keep it with quantity null
+- Write the steps as short, clear instructions based on what the creator says or shows; skip intros, sponsor reads, and calls to like or follow
+- Give the recipe a plain, descriptive name (not clickbait or emoji)
+${RECIPE_JSON_RULES}
+- If there's no real recipe here, return exactly: null`;
+
+  let reply: string;
+  if (usableFrame && transcriptIsThin) {
+    const contextBlock = parts.length > 0 ? `\n\n<video_text>\n${parts.join('\n\n')}\n</video_text>` : '';
+    reply = await visionText({
+      tier: 'smart',
+      maxTokens: 8000,
+      imageBase64: usableFrame.image_base64.trim(),
+      mediaType: usableFrame.media_type || 'image/jpeg',
+      prompt: `Below is a keyframe and any available text from a ${platform} cooking video. Read any on-screen ingredients or instructions along with the text and turn them into a recipe as JSON.
+${baseRules}${contextBlock}`,
+    });
+  } else {
+    reply = await completeText({
+      tier: 'smart',
+      maxTokens: 8000,
+      prompt: `Below is the text and spoken transcript from a ${platform} cooking video. Turn it into a recipe as JSON.
+${baseRules}
+
+<video_text>
+${parts.join('\n\n')}
+</video_text>`,
+    });
+  }
+
+  const recipe = parseRecipeResponse(reply);
+  return recipe && recipe.ingredients.length > 0 ? recipe : null;
+}
+
+async function saveBase64Image(rawBase64?: string | null): Promise<string | undefined> {
+  if (!rawBase64 || typeof rawBase64 !== 'string') return undefined;
+  try {
+    const stripped = rawBase64.trim().replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+    const bytes = Buffer.from(stripped, 'base64');
+    if (bytes.length === 0 || bytes.length > 10 * 1024 * 1024) return undefined;
+    const kind = detectImageType(bytes);
+    if (!kind) return undefined;
+    return await saveUploadedImage(bytes, kind.ext, kind.mediaType);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Download a remote image into the uploads folder. Social thumbnails are
+ * Download a remote image into configured upload storage. Social thumbnails are
  * signed URLs that expire within days, so linking to them directly would
  * leave the cookbook full of broken images.
  */
 export async function saveRemoteImage(url?: string): Promise<string | undefined> {
   if (!url) return undefined;
   try {
-    const res = await http.get(url, { responseType: 'arraybuffer', maxContentLength: 10 * 1024 * 1024 });
-    const type = String(res.headers['content-type'] || '').split(';')[0];
-    const ext = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[type];
-    if (!ext) return undefined;
-    const filename = `recipe-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
-    ensureUploadsDir();
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), Buffer.from(res.data));
-    return `/uploads/${filename}`;
+    const res = await http.get<ArrayBuffer>(url, { responseType: 'arraybuffer' });
+    // Trust the bytes, not the Content-Type: only real images reach /uploads.
+    const bytes = Buffer.from(res.data);
+    const kind = detectImageType(bytes);
+    if (!kind) return undefined;
+    return await saveUploadedImage(bytes, kind.ext, kind.mediaType);
   } catch {
     return undefined;
   }
@@ -339,7 +426,10 @@ export async function normalizeSharedLink(rawUrl: string): Promise<{ url: string
 
 /** Fetch and extract the recipe for an already-normalized video link. */
 export async function importVideoRecipe(url: string, platform: Platform, householdId: number): Promise<ImportedRecipe> {
+  const hasMediaWorker = Boolean((process.env.MEDIA_WORKER_URL || '').trim());
   let video: VideoText;
+  let workerResult: MediaWorkerResult | null = null;
+
   try {
     video =
       platform === 'tiktok' ? await fetchTikTok(url)
@@ -348,15 +438,39 @@ export async function importVideoRecipe(url: string, platform: Platform, househo
   } catch (error) {
     if (error instanceof ImportError) throw error;
     console.error(`Fetching ${platform} video failed:`, (error as Error).message);
-    throw new ImportError(
-      platform === 'instagram'
-        ? "Instagram didn't let us read that post. Try pasting the caption into a manual recipe instead."
-        : `Couldn't reach that ${platform === 'tiktok' ? 'TikTok' : 'YouTube'} video. Check that it's public.`,
-      502
-    );
+
+    // Fallback (a): metadata fetch failed, try optional media worker if configured.
+    if (hasMediaWorker) {
+      workerResult = await fetchFromMediaWorker(url);
+    }
+    if (workerResult) {
+      video = {
+        title: workerResult.title || undefined,
+        author: workerResult.author || undefined,
+        caption: workerResult.description || undefined,
+        transcript: workerResult.transcript || undefined,
+      };
+    } else {
+      throw new ImportError(
+        platform === 'instagram'
+          ? "Instagram didn't let us read that post. Try pasting the caption into a manual recipe instead."
+          : `Couldn't reach that ${platform === 'tiktok' ? 'TikTok' : 'YouTube'} video. Check that it's public.`,
+        502
+      );
+    }
   }
 
-  const base = { sourceUrl: url, platform, author: video.author };
+  const resolveThumbnail = async (fallbackUrl?: string): Promise<string | undefined> => {
+    const remote = await saveRemoteImage(video.thumbnail);
+    if (remote) return remote;
+    if (workerResult) {
+      const fromWorker =
+        (await saveBase64Image(workerResult.thumbnail_base64)) ||
+        (await saveBase64Image(workerResult.frames?.[0]?.image_base64));
+      if (fromWorker) return fromWorker;
+    }
+    return fallbackUrl;
+  };
 
   // 1. A linked recipe page has exact amounts, so prefer it.
   for (const link of recipeLinksIn(`${video.caption || ''}`)) {
@@ -364,10 +478,12 @@ export async function importVideoRecipe(url: string, platform: Platform, househo
       const scraped = await scrapeRecipe(link);
       if (scraped.name && (scraped.ingredients?.length ?? 0) >= 2) {
         return {
-          ...base,
+          sourceUrl: url,
+          platform,
+          author: video.author,
           ...scraped,
           ingredients: await normalizeIngredients(scraped.ingredients || []),
-          imageUrl: (await saveRemoteImage(video.thumbnail)) || scraped.image_url,
+          imageUrl: await resolveThumbnail(scraped.image_url),
         };
       }
     } catch {
@@ -375,14 +491,33 @@ export async function importVideoRecipe(url: string, platform: Platform, househo
     }
   }
 
-  // 2. Caption plus transcript, structured by Claude.
+  // 2. Caption plus transcript, structured by the AI model.
   await reserveAiCall(householdId, 'video');
-  const recipe = await recipeFromVideoText(video, platform);
+  let recipe = workerResult
+    ? await recipeFromMediaWorker(workerResult, video, platform)
+    : await recipeFromVideoText(video, platform);
+
+  // Fallback (b): caption/transcript had no recipe (e.g. spoken-only Reel/TikTok),
+  // ask the optional media worker for audio transcription + keyframes.
+  if (!recipe && !workerResult && hasMediaWorker) {
+    workerResult = await fetchFromMediaWorker(url);
+    if (workerResult) {
+      video.author = video.author || workerResult.author || undefined;
+      recipe = await recipeFromMediaWorker(workerResult, video, platform);
+    }
+  }
+
   if (!recipe) {
     throw new ImportError(
       "We couldn't find a recipe in that video's caption. Some creators only say it out loud or put it behind a link in their bio."
     );
   }
 
-  return { ...base, ...recipe, imageUrl: await saveRemoteImage(video.thumbnail) };
+  return {
+    sourceUrl: url,
+    platform,
+    author: video.author || workerResult?.author || undefined,
+    ...recipe,
+    imageUrl: await resolveThumbnail(),
+  };
 }

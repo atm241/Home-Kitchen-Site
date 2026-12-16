@@ -13,6 +13,7 @@
 import axios, { AxiosError } from 'axios';
 import pool from '../config/database';
 import { shoppingTerm } from './shoppingTerm';
+import type { StoreAdapter, StorePriceMatch } from './storeAdapter';
 
 // Read per call (not at import) so tests can point it at a local fake server.
 const api = () => process.env.KROGER_API_BASE || 'https://api.kroger.com/v1';
@@ -146,12 +147,29 @@ const NON_FOOD = new Set([
   'garden', 'party', 'toys', 'christmas', 'halloween', 'easter', 'valentine\'s day', 'seasonal',
 ]);
 
+/**
+ * Where the store shelves a product: "Aisle 12" when Kroger gives an aisle
+ * number, else its description ("PRODUCE"), else null.
+ */
+export function extractAisle(product: any): string | null {
+  const raw = product?.aisleLocations;
+  const locations: any[] = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  for (const loc of locations) {
+    if (!loc || typeof loc !== 'object') continue;
+    const number = loc.number === undefined || loc.number === null ? '' : String(loc.number).trim();
+    if (number) return `Aisle ${number}`.slice(0, 100);
+    const description = typeof loc.description === 'string' ? loc.description.trim() : '';
+    if (description) return description.slice(0, 100);
+  }
+  return null;
+}
+
 function isFood(product: any): boolean {
   const categories: string[] = (product.categories || []).map((c: string) => String(c).toLowerCase());
   return categories.length === 0 || categories.some((c) => !NON_FOOD.has(c));
 }
 
-function bestProduct(term: string, products: any[]): PriceMatch | null {
+function bestProduct(term: string, products: any[]): StorePriceMatch | null {
   const words = term.split(' ').map(stem).filter((w) => w.length > 1);
   const priced = products
     .filter(isFood)
@@ -167,9 +185,10 @@ function bestProduct(term: string, products: any[]): PriceMatch | null {
         size: item.size ? String(item.size) : null,
         price: onSale ? promo : regular,
         regularPrice: onSale ? regular : null,
-      } as PriceMatch;
+        aisle: extractAisle(p),
+      } as StorePriceMatch;
     })
-    .filter((p): p is PriceMatch => p !== null);
+    .filter((p): p is StorePriceMatch => p !== null);
   // Among products that contain every required word, prefer the closest
   // name: fewest extra words once the brand is ignored ("Green Onions" over
   // "Green Onions BBQ Bag", "Garlic" over "Garlic Powder"). Ties keep
@@ -228,12 +247,12 @@ export async function lookupPrice(
   locationId: string,
   name: string,
   { force = false }: { force?: boolean } = {}
-): Promise<PriceMatch | null> {
+): Promise<StorePriceMatch | null> {
   const term = krogerSearchTerm(name);
   if (!searchableTerm(term)) return null;
 
   const cached = force ? { rows: [] as any[] } : await pool.query(
-    `SELECT product_id, description, size, price, promo_price FROM kroger_price_cache
+    `SELECT product_id, description, size, price, promo_price, aisle FROM kroger_price_cache
      WHERE location_id = $1 AND term = $2 AND fetched_at > CURRENT_TIMESTAMP - ($3 * INTERVAL '1 day')`,
     [locationId, term, CACHE_DAYS]
   );
@@ -247,6 +266,7 @@ export async function lookupPrice(
       size: row.size,
       price: promo ?? Number(row.price),
       regularPrice: promo === null ? null : Number(row.price),
+      aisle: row.aisle ?? null,
     };
   }
 
@@ -266,11 +286,12 @@ export async function lookupPrice(
   // Cache misses too, so an item Kroger doesn't carry isn't re-searched on
   // every page load. price holds the regular price; promo_price the sale.
   await pool.query(
-    `INSERT INTO kroger_price_cache (location_id, term, product_id, description, size, price, promo_price, fetched_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+    `INSERT INTO kroger_price_cache (location_id, term, product_id, description, size, price, promo_price, aisle, fetched_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)
      ON CONFLICT (location_id, term) DO UPDATE SET
        product_id = EXCLUDED.product_id, description = EXCLUDED.description, size = EXCLUDED.size,
-       price = EXCLUDED.price, promo_price = EXCLUDED.promo_price, fetched_at = EXCLUDED.fetched_at`,
+       price = EXCLUDED.price, promo_price = EXCLUDED.promo_price, aisle = EXCLUDED.aisle,
+       fetched_at = EXCLUDED.fetched_at`,
     [
       locationId, term,
       match?.productId ?? null,
@@ -278,6 +299,7 @@ export async function lookupPrice(
       match?.size?.slice(0, 100) ?? null,
       match ? (match.regularPrice ?? match.price) : null,
       match && match.regularPrice !== null ? match.price : null,
+      match?.aisle ?? null,
     ]
   );
   return match;
@@ -286,7 +308,7 @@ export async function lookupPrice(
 export interface EstimateItem {
   id: number;
   name: string;
-  match: PriceMatch | null;
+  match: StorePriceMatch | null;
 }
 
 /** Price each named item at the store, a few lookups at a time. */
@@ -317,3 +339,12 @@ export async function priceItems(
   if (items.length > 0 && failures === items.length) throw firstError;
   return results;
 }
+
+export const krogerAdapter: StoreAdapter = {
+  id: 'kroger',
+  label: 'Kroger',
+  isConfigured: krogerConfigured,
+  findStores,
+  lookupPrice,
+  priceItems,
+};

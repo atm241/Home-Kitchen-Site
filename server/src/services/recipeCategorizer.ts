@@ -1,8 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk';
-
-const anthropic = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
+import { completeText, isAiConfigured } from './aiProvider';
 
 // Must stay in sync with the category <select> in client AddRecipe.tsx.
 export const RECIPE_CATEGORIES = [
@@ -20,7 +16,7 @@ export const RECIPE_CATEGORIES = [
 ];
 
 /**
- * Categorize a recipe into one of the app's fixed categories using Claude,
+ * Categorize a recipe into one of the app's fixed categories using AI,
  * with the source site's own category string (JSON-LD recipeCategory) as a
  * hint and a rule-based fallback. Mirrors ingredientCategorizer.
  */
@@ -29,33 +25,27 @@ export async function categorizeRecipe(
   description?: string,
   sourceCategory?: string
 ): Promise<string> {
-  if (!process.env.ANTHROPIC_API_KEY) {
+  if (!isAiConfigured()) {
     return fallbackCategorizeRecipe(name, sourceCategory);
   }
   try {
     console.log(`🤖 Using AI to categorize recipe: "${name}"`);
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-5-5',
-      max_tokens: 50,
-      messages: [{
-        role: 'user',
-        content: `Categorize this recipe into ONE of these categories: ${RECIPE_CATEGORIES.join(', ')}.
+    const reply = await completeText({
+      tier: 'fast',
+      maxTokens: 50,
+      prompt: `Categorize this recipe into ONE of these categories: ${RECIPE_CATEGORIES.join(', ')}.
 
 Recipe: "${name}"${description ? `\nDescription: ${description.slice(0, 200)}` : ''}${sourceCategory ? `\nThe source website labels it: "${sourceCategory}"` : ''}
 
-Respond with ONLY the category name, nothing else.`
-      }]
+Respond with ONLY the category name, nothing else.`,
     });
 
-    const response = message.content[0];
-    if (response.type === 'text') {
-      const category = response.text.trim();
-      if (RECIPE_CATEGORIES.includes(category)) {
-        console.log(`✅ AI categorized "${name}" as: ${category}`);
-        return category;
-      }
-      console.log(`⚠️  AI response "${category}" not a valid recipe category, using fallback`);
+    const category = reply.trim().replace(/^["'`]+|["'`.]+$/g, '');
+    if (RECIPE_CATEGORIES.includes(category)) {
+      console.log(`✅ AI categorized "${name}" as: ${category}`);
+      return category;
     }
+    console.log(`⚠️  AI response "${category}" not a valid recipe category, using fallback`);
     return fallbackCategorizeRecipe(name, sourceCategory);
   } catch (error) {
     console.error('❌ Error categorizing recipe with AI:', error);

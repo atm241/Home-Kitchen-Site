@@ -2,8 +2,10 @@ import express, { Request, Response } from 'express';
 import pool from '../config/database';
 import { isDate, isOptionalDate } from '../utils/validate';
 import { belongsToHousehold } from '../utils/ownership';
+import { syncOnSuccess } from '../services/householdEvents';
 
 const router = express.Router();
+router.use(syncOnSuccess('meals'));
 
 // Get all scheduled meals
 router.get('/', async (req: Request, res: Response) => {

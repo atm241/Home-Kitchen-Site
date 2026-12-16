@@ -1,10 +1,8 @@
 // Your data, on your terms: download everything, or delete your account.
 import express, { Request, Response } from 'express';
-import fs from 'fs';
-import path from 'path';
 import pool, { releaseClient } from '../config/database';
-import { UPLOADS_DIR } from '../config/uploads';
 import { comparePassword } from '../utils/auth';
+import { deleteUploadedImage, isManagedUploadUrl } from '../services/storageAdapter';
 
 const router = express.Router();
 
@@ -14,7 +12,7 @@ router.get('/export', async (req: Request, res: Response) => {
   const h = req.householdId;
   try {
     const q = async (sql: string) => (await pool.query(sql, [h])).rows;
-    const [household, members, recipes, ingredients, meals, pantry, grocery, cooked, receipts, plan, events, weekly, monthly, foodLog] = await Promise.all([
+    const [household, members, recipes, ingredients, meals, pantry, grocery, cooked, receipts, plan, events, weekly, monthly, leftovers, priceHistory, aisleOrders, foodLog] = await Promise.all([
       q('SELECT name, kroger_store_name AS store_name, kroger_location_id AS store_location_id, created_at FROM households WHERE id = $1'),
       q('SELECT name, email, created_at FROM users WHERE household_id = $1 ORDER BY id'),
       q(`SELECT id, name, description, source_url, source_platform, source_author, category, servings,
@@ -28,8 +26,8 @@ router.get('/export', async (req: Request, res: Response) => {
          FROM scheduled_meals sm LEFT JOIN recipes r ON r.id = sm.recipe_id
          WHERE sm.household_id = $1 ORDER BY sm.meal_date, sm.id`),
       q(`SELECT i.name, i.category, p.quantity, p.unit, p.expiration_date, p.is_staple,
-                p.is_frozen, p.frozen_on, p.thaw_lead_days
-         FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id WHERE p.household_id = $1 ORDER BY i.name`),
+                p.is_frozen, p.frozen_on, p.thaw_lead_days, p.storage_location, p.lot_note
+         FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id WHERE p.household_id = $1 ORDER BY i.name, p.id`),
       q(`SELECT gl.week_start_date, i.name, gl.quantity, gl.unit, gl.is_purchased
          FROM grocery_list gl JOIN ingredients i ON i.id = gl.ingredient_id
          WHERE gl.household_id = $1 ORDER BY gl.week_start_date, i.name`),
@@ -43,6 +41,14 @@ router.get('/export', async (req: Request, res: Response) => {
          FROM budgets WHERE household_id = $1 ORDER BY week_start_date`),
       q(`SELECT month, budget_amount, calorie_budget, protein_goal, carbs_goal, fat_goal
          FROM monthly_budgets WHERE household_id = $1 ORDER BY month`),
+      q(`SELECT l.name, r.name AS recipe, l.servings_remaining, l.storage_location, l.cooked_on,
+                l.expiration_date, l.notes, l.created_at
+         FROM leftovers l LEFT JOIN recipes r ON r.id = l.recipe_id AND r.household_id = l.household_id
+         WHERE l.household_id = $1 ORDER BY l.cooked_on, l.id`),
+      q(`SELECT ingredient_name, store_name, price, quantity, unit, unit_price, package_size,
+                to_char(observed_on, 'YYYY-MM-DD') AS observed_on
+         FROM ingredient_price_history WHERE household_id = $1 ORDER BY observed_on, id`),
+      q('SELECT store_name, aisle_order, updated_at FROM store_aisle_orders WHERE household_id = $1 ORDER BY store_name'),
       q(`SELECT e.kind, e.item_name, e.quantity, e.unit, r.name AS recipe, u.name AS by, e.created_at
          FROM kitchen_events e LEFT JOIN recipes r ON r.id = e.recipe_id LEFT JOIN users u ON u.id = e.user_id
          WHERE e.household_id = $1 ORDER BY e.created_at, e.id`),
@@ -62,6 +68,7 @@ router.get('/export', async (req: Request, res: Response) => {
       recipes: recipes.map(({ id, ...r }) => ({ ...r, ingredients: byRecipe.get(id) || [] })),
       meal_plan: meals,
       pantry,
+      leftovers,
       grocery_list: grocery,
       cook_history: cooked,
       receipts,
@@ -69,6 +76,8 @@ router.get('/export', async (req: Request, res: Response) => {
       calendar_events: events,
       weekly_budgets: weekly,
       monthly_budgets: monthly,
+      price_history: priceHistory,
+      store_aisle_orders: aisleOrders,
       food_log: foodLog,
     });
   } catch (error) {
@@ -101,9 +110,11 @@ router.delete('/', async (req: Request, res: Response) => {
     let photos: string[] = [];
     if (lastMember) {
       photos = (await client.query(
-        "SELECT image_url FROM recipes WHERE household_id = $1 AND image_url LIKE '/uploads/%'",
+        'SELECT image_url FROM recipes WHERE household_id = $1 AND image_url IS NOT NULL',
         [req.householdId]
-      )).rows.map((r) => r.image_url);
+      )).rows
+        .map((r) => r.image_url as string)
+        .filter((url) => isManagedUploadUrl(url));
       // Everything the household owns cascades from this row.
       await client.query('DELETE FROM households WHERE id = $1', [req.householdId]);
     } else {
@@ -111,10 +122,12 @@ router.delete('/', async (req: Request, res: Response) => {
     }
     await client.query('COMMIT');
 
-    // Uploaded recipe photos aren't in the database. basename() keeps a
-    // stored path from pointing anywhere outside the uploads folder.
+    // Uploaded recipe photos live outside Postgres (local disk or S3/R2).
     for (const url of photos) {
-      fs.promises.unlink(path.join(UPLOADS_DIR, path.basename(url))).catch(() => {});
+      const stillUsed = await pool.query('SELECT 1 FROM recipes WHERE image_url = $1 LIMIT 1', [url]);
+      if (stillUsed.rows.length === 0) {
+        deleteUploadedImage(url).catch(() => {});
+      }
     }
     res.json({ deleted: lastMember ? 'household' : 'account' });
   } catch (error) {

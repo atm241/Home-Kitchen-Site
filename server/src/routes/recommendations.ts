@@ -29,7 +29,8 @@ router.get('/', async (req: Request, res: Response) => {
     }
 
     // Extract ingredient names and create signature
-    const ingredientNames = pantryResult.rows.map(row => row.name);
+    // One name per ingredient, however many lots it has.
+    const ingredientNames: string[] = Array.from(new Set(pantryResult.rows.map(row => row.name)));
     const pantrySignature = createPantrySignature(ingredientNames);
 
     // The household's own saved recipes are always ranked live against the
@@ -101,7 +102,8 @@ router.get('/ingredient-combos', async (req: Request, res: Response) => {
     }
 
     // Extract ingredient names and create signature
-    const ingredientNames = pantryResult.rows.map(row => row.name);
+    // One name per ingredient, however many lots it has.
+    const ingredientNames: string[] = Array.from(new Set(pantryResult.rows.map(row => row.name)));
     const pantrySignature = createPantrySignature(ingredientNames);
 
     // Always check cache first

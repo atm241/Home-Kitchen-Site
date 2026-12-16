@@ -28,3 +28,122 @@
   line-height: 1.5;
   color: var(--danger);
 }
+
+.note {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.inlineField {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+.inlineField select {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-size: 16px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.dataActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.migrateLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--primary);
+  text-align: left;
+  padding: 6px 2px;
+}
+
+.migrateLink:hover:not(:disabled) {
+  color: var(--primary-strong);
+  text-decoration: underline;
+}
+
+.migrateLink:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.planRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.planBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.planBadgeSage {
+  background: var(--sage-soft);
+  color: var(--olive-deep);
+}
+
+.planBadgePrimary {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+
+.planBadgeDanger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.planBadgeMuted {
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+}
+
+.planMeta {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.quotaRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quotaChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.reassurance {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}

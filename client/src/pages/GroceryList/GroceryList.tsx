@@ -1,13 +1,25 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { addDays, isValid, startOfWeek } from 'date-fns';
 import { useLocation } from 'react-router-dom';
-import { groceryApi, recommendationsApi, plannerApi, calendarApi, IngredientCombo, BudgetStatus, PriceEstimate, PriceEstimateItem } from '../../services/api';
+import { groceryApi, recommendationsApi, plannerApi, calendarApi, storesApi, IngredientCombo, BudgetStatus, PriceEstimate, PriceEstimateItem } from '../../services/api';
 import StorePrices from '../../components/StorePrices/StorePrices';
+import PriceBookDialog from '../../components/StorePrices/PriceBookDialog';
+import ReorderAislesDialog from './ReorderAislesDialog';
+import { groupByAisle } from './aisleSort';
 import { GroceryItem } from '../../types';
 import { getWeekStartDate, getWeekEndDate, formatDate, parseDate } from '../../utils/dateUtils';
 import Icon from '../../components/Icon/Icon';
 import LogReceiptDialog from '../../components/LogReceipt/LogReceiptDialog';
 import { flushPending, isNetworkError, pendingCount, queueCheck, withPending } from '../../utils/groceryQueue';
+import {
+  flushPendingAdds,
+  isPendingItem,
+  listPendingAdds,
+  pendingAddCount,
+  queueGroceryAdd,
+  removePendingAdd,
+} from '../../utils/offlineMutations';
+import { useHouseholdSync } from '../../hooks/useHouseholdSync';
 import styles from './GroceryList.module.css';
 
 const UNITS = ['unit', 'cup', 'tablespoon', 'teaspoon', 'ounce', 'pound', 'gram', 'kilogram', 'liter', 'milliliter'];
@@ -23,7 +35,25 @@ interface ListRow {
   qty: string;
   items: GroceryItem[];
   is_purchased: boolean;
+  /** Added with no signal and not on the server yet; can't be checked off until it is. */
+  pending: boolean;
 }
+
+// A heading on the list and the rows under it (a category, or a store aisle).
+interface ListSection {
+  title: string;
+  rows: ListRow[];
+}
+
+type GroupBy = 'category' | 'aisle';
+const GROUP_BY_KEY = 'simmer.groceryGroupBy';
+const readGroupBy = (): GroupBy => {
+  try {
+    return localStorage.getItem(GROUP_BY_KEY) === 'aisle' ? 'aisle' : 'category';
+  } catch {
+    return 'category';
+  }
+};
 
 // How often an open list checks for changes made on another phone.
 const REFRESH_MS = 15_000;
@@ -64,6 +94,7 @@ const groupByCategory = (items: GroceryItem[]) => {
         qty: combineQty(group),
         items: group,
         is_purchased: group.every((i) => i.is_purchased),
+        pending: group.some(isPendingItem),
       };
     });
   }
@@ -93,14 +124,21 @@ const GroceryList: React.FC = () => {
     estimate?.items.forEach((i) => map.set(i.id, i));
     return map;
   }, [estimate]);
+  const [groupBy, setGroupBy] = useState<GroupBy>(readGroupBy);
+  const [showPriceBook, setShowPriceBook] = useState(false);
+  const [showReorder, setShowReorder] = useState(false);
+  // The household's saved walking order for the chosen store, and which store it's for.
+  const [aisleOrder, setAisleOrder] = useState<{ store: string; order: string[] } | null>(null);
+  const storeName = estimate?.store?.name ?? null;
   const weekStartDate = formatDate(weekDate);
   const weekEndDate = getWeekEndDate(weekDate);
   const currentWeekStartDate = getWeekStartDate();
   const [manualItem, setManualItem] = useState({ name: '', quantity: '1', unit: 'unit' });
 
-  // Check-offs saved on this phone that haven't reached the server, and
-  // whether the last attempt to reach it failed.
+  // Check-offs and adds saved on this phone that haven't reached the server,
+  // and whether the last attempt to reach it failed.
   const [unsent, setUnsent] = useState(pendingCount);
+  const [unsentAdds, setUnsentAdds] = useState(pendingAddCount);
   const [offline, setOffline] = useState(() => !navigator.onLine);
   // Bumped by every change made here. A refresh that started before one is
   // thrown away, so it can't briefly undo a tap with what the server had then.
@@ -116,7 +154,8 @@ const GroceryList: React.FC = () => {
       if (!quiet) setLoading(true);
       const response = await groceryApi.getList(weekStartDate);
       if (quiet && editVersion.current !== startedAt) return;
-      setGroceryItems(withPending(response.data));
+      // Items added with no signal stay on the list until the server has them.
+      setGroceryItems([...withPending(response.data), ...listPendingAdds(weekStartDate)]);
     } catch (error) {
       if (!quiet) console.error('Error loading grocery list:', error);
     } finally {
@@ -124,17 +163,32 @@ const GroceryList: React.FC = () => {
     }
   }, [weekStartDate]);
 
-  // Sends any saved check-offs, then picks up what others changed.
+  // Sends any saved adds and check-offs, then picks up what others changed.
   const sync = useCallback(async () => {
-    const result = await flushPending(groceryApi.markPurchased);
+    const added = await flushPendingAdds(groceryApi.addManual);
+    // Adds go first; if they couldn't reach the server, neither will check-offs.
+    const checked = added.offline ? null : await flushPending(groceryApi.markPurchased);
+    setUnsentAdds(pendingAddCount());
     setUnsent(pendingCount());
-    setOffline(result.offline || !navigator.onLine);
-    if (result.dropped > 0) {
-      setNotification({ type: 'error', message: 'Someone removed an item you checked off' });
+    setOffline(added.offline || !!checked?.offline || !navigator.onLine);
+    const dropped = added.dropped > 0
+      ? `${added.dropped === 1 ? 'An item' : `${added.dropped} items`} added offline couldn't be saved`
+      : checked && checked.dropped > 0 ? 'Someone removed an item you checked off' : null;
+    if (dropped) {
+      setNotification({ type: 'error', message: dropped });
       setTimeout(() => setNotification(null), 4000);
     }
+    // Stand-ins were just swapped for real items; a refresh that started
+    // before that would briefly drop them.
+    if (added.sent > 0) touched();
     await loadGroceryList(true);
   }, [loadGroceryList]);
+
+  // Another phone in the household changed the list: show it now rather than
+  // at the next poll.
+  useHouseholdSync(['grocery'], () => {
+    void loadGroceryList(true);
+  });
 
   const loadPlannedMealCount = useCallback(async () => {
     setPlannedMealCount(null);
@@ -153,7 +207,7 @@ const GroceryList: React.FC = () => {
   useEffect(() => {
     // Check-offs left on the phone from last time go as soon as the list is up.
     loadGroceryList().then(() => {
-      if (pendingCount() > 0) sync();
+      if (pendingCount() > 0 || pendingAddCount() > 0) sync();
     });
     loadPlannedMealCount();
   }, [loadGroceryList, loadPlannedMealCount, sync]);
@@ -183,6 +237,25 @@ const GroceryList: React.FC = () => {
     loadIngredientCombos(false); // Only load cached combos
     loadBudget();
   }, []);
+
+  // The saved aisle order only matters when grouping by aisle at a known store.
+  useEffect(() => {
+    if (groupBy !== 'aisle' || !storeName || aisleOrder?.store === storeName) return;
+    let cancelled = false;
+    storesApi.getAisleOrder(storeName)
+      .then((r) => { if (!cancelled) setAisleOrder({ store: storeName, order: r.data.aisle_order }); })
+      .catch(() => { if (!cancelled) setAisleOrder({ store: storeName, order: [] }); });
+    return () => { cancelled = true; };
+  }, [groupBy, storeName, aisleOrder?.store]);
+
+  const changeGroupBy = (next: GroupBy) => {
+    setGroupBy(next);
+    try {
+      localStorage.setItem(GROUP_BY_KEY, next);
+    } catch {
+      // Private mode: the choice just won't stick.
+    }
+  };
 
   const loadBudget = () => {
     plannerApi.status().then((r) => setBudget(r.data.budget)).catch(() => {});
@@ -259,29 +332,48 @@ const GroceryList: React.FC = () => {
   };
 
   const offlineMessage = (error: unknown, fallback: string) =>
-    isNetworkError(error) ? 'No signal. Adding and removing items needs a connection.' : fallback;
+    isNetworkError(error) ? 'No signal. Removing items needs a connection.' : fallback;
 
   const handleAddManualItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualItem.name.trim()) return;
 
+    const data = {
+      ingredient_name: manualItem.name.trim(),
+      quantity: parseFloat(manualItem.quantity) || 1,
+      unit: manualItem.unit,
+      week_start_date: weekStartDate,
+    };
     try {
-      const response = await groceryApi.addManual({
-        ingredient_name: manualItem.name.trim(),
-        quantity: parseFloat(manualItem.quantity) || 1,
-        unit: manualItem.unit,
-        week_start_date: weekStartDate,
-      });
+      const response = await groceryApi.addManual(data);
       touched();
       setGroceryItems((items) => [...items, response.data]);
       setManualItem({ name: '', quantity: '1', unit: 'unit' });
     } catch (error) {
+      if (isNetworkError(error)) {
+        // No signal: keep it on the phone, show it now, send it later.
+        const placeholder = queueGroceryAdd(data);
+        touched();
+        setGroceryItems((items) => [...items, placeholder]);
+        setUnsentAdds(pendingAddCount());
+        setOffline(true);
+        setManualItem({ name: '', quantity: '1', unit: 'unit' });
+        return;
+      }
       console.error('Error adding manual item:', error);
-      showNotification('error', offlineMessage(error, 'Failed to add item'));
+      showNotification('error', 'Failed to add item');
     }
   };
 
   const handleDeleteItem = async (id: number) => {
+    if (isPendingItem({ id })) {
+      // Never reached the server, so there's nothing to delete there.
+      removePendingAdd(id);
+      touched();
+      setUnsentAdds(pendingAddCount());
+      setGroceryItems((items) => items.filter((item) => item.id !== id));
+      return;
+    }
     try {
       await groceryApi.delete(id);
       touched();
@@ -294,6 +386,7 @@ const GroceryList: React.FC = () => {
 
   // A row can stand for several list lines; update the ones that differ.
   const handleToggleRow = (row: ListRow) => {
+    if (row.pending) return;
     const next = !row.is_purchased;
     row.items.filter((i) => i.is_purchased !== next).forEach((i) => handleTogglePurchased(i.id, next));
   };
@@ -331,6 +424,36 @@ const GroceryList: React.FC = () => {
 
   const groupedItems = useMemo(() => groupByCategory(groceryItems), [groceryItems]);
 
+  // What the store estimate says about a row: the first line with a price, and
+  // the first with an aisle (a merged row can stand for several list lines).
+  const storeInfo = useCallback((row: ListRow) => {
+    const estimates = row.items.map((i) => priceById.get(i.id));
+    return {
+      priced: estimates.find((p) => p?.price != null),
+      aisle: estimates.find((p) => p?.aisle?.trim())?.aisle?.trim() ?? null,
+    };
+  }, [priceById]);
+
+  const savedAisleOrder = useMemo(
+    () => (aisleOrder && aisleOrder.store === storeName ? aisleOrder.order : []),
+    [aisleOrder, storeName],
+  );
+
+  const sections = useMemo<ListSection[]>(() => {
+    if (groupBy === 'category') {
+      return Object.entries(groupedItems).map(([title, rows]) => ({ title, rows }));
+    }
+    const allRows = Object.values(groupedItems).flat();
+    return groupByAisle(
+      allRows,
+      (row) => ({ aisle: storeInfo(row).aisle, category: row.items[0]?.category || 'Other' }),
+      savedAisleOrder,
+    ).map((g) => ({ title: g.aisle, rows: g.items }));
+  }, [groupBy, groupedItems, storeInfo, savedAisleOrder]);
+
+  // Whether the store placed anything at all; if not, "by aisle" is just categories.
+  const anyAisleKnown = useMemo(() => Array.from(priceById.values()).some((p) => p.aisle?.trim()), [priceById]);
+
   const totalEstimatedCost = groceryItems.reduce(
     (sum, item) => sum + (item.estimated_price || 0) * (item.quantity || 1),
     0
@@ -338,9 +461,9 @@ const GroceryList: React.FC = () => {
 
   const handleShareList = async () => {
     const lines: string[] = ['Grocery list'];
-    for (const [category, items] of Object.entries(groupedItems)) {
-      lines.push('', `${category}:`);
-      for (const row of items) {
+    for (const { title, rows: sectionRows } of sections) {
+      lines.push('', `${title}:`);
+      for (const row of sectionRows) {
         const check = row.is_purchased ? '✓' : '○';
         lines.push(`  ${check} ${[row.qty, row.name].filter(Boolean).join(' ')}`);
       }
@@ -365,14 +488,20 @@ const GroceryList: React.FC = () => {
     return <div className={styles.loading}>Loading grocery list…</div>;
   }
 
-  const syncBanner = (unsent > 0 || offline) && (
+  const waiting = [
+    unsent > 0 && `${unsent} check-off${unsent === 1 ? '' : 's'}`,
+    unsentAdds > 0 && `${unsentAdds} new item${unsentAdds === 1 ? '' : 's'}`,
+  ].filter(Boolean);
+  const waitingTotal = unsent + unsentAdds;
+  const syncBanner = (waitingTotal > 0 || offline) && (
     <div className={styles.syncBanner} role="status">
       <Icon name="refresh" size={15} />
-      {unsent > 0
-        ? `${unsent} check-off${unsent === 1 ? '' : 's'} saved on this phone. ${unsent === 1 ? 'It' : 'They'}'ll sync when you have signal.`
+      {waitingTotal > 0
+        ? `${waiting.join(' and ')} saved on this phone. ${waitingTotal === 1 ? 'It' : 'They'}'ll sync when you have signal.`
         : 'No connection. This is the last copy of the list this phone saw.'}
     </div>
   );
+  const pendingBadge = <span className={styles.pendingBadge} title="Added with no signal. It'll sync when you have signal.">Pending sync</span>;
 
   const rows = Object.values(groupedItems).flat();
   const total = rows.length;
@@ -402,23 +531,25 @@ const GroceryList: React.FC = () => {
         </div>
 
         <div className={styles.shoppingList}>
-          {Object.entries(groupedItems).map(([category, items]) => {
-            const sorted = [...items.filter((i) => !i.is_purchased), ...items.filter((i) => i.is_purchased)];
+          {sections.map(({ title, rows: sectionRows }) => {
+            const sorted = [...sectionRows.filter((i) => !i.is_purchased), ...sectionRows.filter((i) => i.is_purchased)];
             return (
-              <section key={category} className={styles.shoppingCategory}>
-                <h2 className={styles.categoryTitle}>{category}</h2>
+              <section key={title} className={styles.shoppingCategory}>
+                <h2 className={styles.categoryTitle}>{title}</h2>
                 {sorted.map((row) => (
                   <button
                     key={row.key}
                     className={`${styles.shoppingItem} ${row.is_purchased ? styles.checked : ''}`}
                     onClick={() => handleToggleRow(row)}
                     aria-pressed={row.is_purchased}
+                    disabled={row.pending}
                     title={row.detail || undefined}
                   >
                     <span className={styles.checkCircle}>
                       {row.is_purchased && <Icon name="check" size={16} strokeWidth={3} />}
                     </span>
                     <span className={styles.shoppingItemName}>{row.name}</span>
+                    {row.pending && pendingBadge}
                     {row.qty && <span className={styles.shoppingItemQty}>{row.qty}</span>}
                   </button>
                 ))}
@@ -492,6 +623,9 @@ const GroceryList: React.FC = () => {
             budgetRemaining={budget ? budget.remaining : null}
             onEstimate={setEstimate}
           />
+          <button type="button" className={styles.linkButton} onClick={() => setShowPriceBook(true)}>
+            <Icon name="receipt" size={14} /> Price book
+          </button>
         </div>
         <div className={styles.toolbar}>
           <button
@@ -593,59 +727,122 @@ const GroceryList: React.FC = () => {
           </p>
         </div>
       ) : (
-        <div className={styles.categoriesGrid}>
-          {Object.entries(groupedItems).map(([category, items]) => (
-            <section key={category} className={styles.categoryCard}>
-              <h2 className={styles.categoryTitle}>
-                {category}
-                <span className={styles.categoryCount}>{items.length}</span>
-              </h2>
-              <ul className={styles.itemsList}>
-                {items.map((row) => {
-                  // The store estimate counts each product once, so a merged row shows its first priced line.
-                  const store = row.is_purchased
-                    ? undefined
-                    : row.items.map((i) => priceById.get(i.id)).find((p) => p?.price != null);
-                  return (
-                    <li key={row.key} className={`${styles.item} ${row.is_purchased ? styles.checked : ''}`}>
-                      <button
-                        className={styles.checkCircle}
-                        onClick={() => handleToggleRow(row)}
-                        aria-pressed={row.is_purchased}
-                        aria-label={`${row.is_purchased ? 'Uncheck' : 'Check off'} ${row.name}`}
-                      >
-                        {row.is_purchased && <Icon name="check" size={14} strokeWidth={3} />}
-                      </button>
-                      <div className={styles.itemMain}>
-                        <div className={styles.itemName} title={row.detail || undefined}>{row.name}</div>
-                        {(row.qty || store?.price != null) && (
-                          <div className={styles.itemMeta}>
-                            {row.qty && <span>{row.qty}</span>}
-                            {store?.price != null && (
-                              <span title={[store.product, store.size].filter(Boolean).join(' · ')}>
-                                ~${store.price.toFixed(2)}
-                                {store.regular_price != null && <span className={styles.sale}> sale</span>}
-                                {store.size && <span className={styles.packSize}> · {store.size}</span>}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                      <button
-                        onClick={() => handleDeleteRow(row)}
-                        className={styles.iconAction}
-                        aria-label={`Remove ${row.name}`}
-                        title="Remove"
-                      >
-                        <Icon name="x" size={16} />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          ))}
-        </div>
+        <>
+          <div className={styles.listToolbar}>
+            <div className={styles.groupToggle} role="group" aria-label="Group list">
+              <button
+                type="button"
+                className={`${styles.groupOption} ${groupBy === 'category' ? styles.groupOptionActive : ''}`}
+                aria-pressed={groupBy === 'category'}
+                onClick={() => changeGroupBy('category')}
+              >
+                By Category
+              </button>
+              <button
+                type="button"
+                className={`${styles.groupOption} ${groupBy === 'aisle' ? styles.groupOptionActive : ''}`}
+                aria-pressed={groupBy === 'aisle'}
+                onClick={() => changeGroupBy('aisle')}
+              >
+                By Aisle
+              </button>
+            </div>
+            {groupBy === 'aisle' && storeName && sections.length > 1 && (
+              <button type="button" className={`btn btn-ghost ${styles.smallBtn}`} onClick={() => setShowReorder(true)}>
+                <Icon name="swap" size={15} /> Reorder aisles
+              </button>
+            )}
+            {groupBy === 'aisle' && !anyAisleKnown && (
+              <span className={styles.toolbarHint}>
+                {storeName
+                  ? `${storeName} didn't list aisles for these items, so they're grouped by category.`
+                  : 'Pick a store above to see its aisles. Until then items are grouped by category.'}
+              </span>
+            )}
+          </div>
+          <div className={styles.categoriesGrid}>
+            {sections.map(({ title, rows: sectionRows }) => (
+              <section key={title} className={styles.categoryCard}>
+                <h2 className={styles.categoryTitle}>
+                  {title}
+                  <span className={styles.categoryCount}>{sectionRows.length}</span>
+                </h2>
+                <ul className={styles.itemsList}>
+                  {sectionRows.map((row) => {
+                    // The store estimate counts each product once, so a merged row shows its first priced line.
+                    const info = row.is_purchased ? null : storeInfo(row);
+                    const store = info?.priced;
+                    // Grouped by aisle, the heading already says where it is.
+                    const aisle = groupBy === 'aisle' ? null : info?.aisle;
+                    const fromReceipt = store?.source === 'receipt';
+                    return (
+                      <li key={row.key} className={`${styles.item} ${row.is_purchased ? styles.checked : ''}`}>
+                        <button
+                          className={styles.checkCircle}
+                          onClick={() => handleToggleRow(row)}
+                          aria-pressed={row.is_purchased}
+                          aria-label={`${row.is_purchased ? 'Uncheck' : 'Check off'} ${row.name}`}
+                          disabled={row.pending}
+                        >
+                          {row.is_purchased && <Icon name="check" size={14} strokeWidth={3} />}
+                        </button>
+                        <div className={styles.itemMain}>
+                          <div className={styles.itemName} title={row.detail || undefined}>{row.name}</div>
+                          {(row.qty || store?.price != null || aisle || row.pending) && (
+                            <div className={styles.itemMeta}>
+                              {row.qty && <span>{row.qty}</span>}
+                              {row.pending && pendingBadge}
+                              {store?.price != null && (fromReceipt ? (
+                                <span
+                                  className={styles.receiptPrice}
+                                  title={`What you last paid${store.store_name ? ` at ${store.store_name}` : ''}, from your receipts`}
+                                >
+                                  ~${store.price.toFixed(2)}
+                                  {store.store_name && <> · {store.store_name}</>}
+                                </span>
+                              ) : (
+                                <span title={[store.product, store.size].filter(Boolean).join(' · ')}>
+                                  ~${store.price.toFixed(2)}
+                                  {store.regular_price != null && <span className={styles.sale}> sale</span>}
+                                  {store.size && <span className={styles.packSize}> · {store.size}</span>}
+                                </span>
+                              ))}
+                              {aisle && <span className={styles.aislePill}>{aisle}</span>}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          onClick={() => handleDeleteRow(row)}
+                          className={styles.iconAction}
+                          aria-label={`Remove ${row.name}`}
+                          title="Remove"
+                        >
+                          <Icon name="x" size={16} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))}
+          </div>
+        </>
+      )}
+
+      {showPriceBook && <PriceBookDialog onClose={() => setShowPriceBook(false)} />}
+
+      {showReorder && storeName && (
+        <ReorderAislesDialog
+          storeName={storeName}
+          aisles={sections.map((s) => s.title)}
+          savedOrder={savedAisleOrder}
+          onClose={() => setShowReorder(false)}
+          onSaved={(order) => {
+            setAisleOrder({ store: storeName, order });
+            setShowReorder(false);
+            showNotification('success', `Saved the aisle order for ${storeName}`);
+          }}
+        />
       )}
 
       {showReceipt && (

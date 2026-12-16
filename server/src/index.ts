@@ -1,6 +1,7 @@
 import * as dotenv from 'dotenv';
 import { createApp } from './app';
 import { startPricePrefetch } from './services/pricePrefetch';
+import { startPushScheduler } from './services/pushScheduler';
 
 dotenv.config();
 
@@ -40,6 +41,7 @@ app.listen(port, () => {
   console.log(`Node version: ${process.versions.node}`);
   console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
   startPricePrefetch();
+  startPushScheduler();
 });
 
 export default app;

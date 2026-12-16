@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
-import { pantryMatcher } from './pantryMatch';
+import { pantryMultiMatcher, PantryRow } from './pantryMatch';
+import { convertQuantityForNames, normalizeUnit } from './unitConversion';
 
 interface PlannedMeal {
   recipe_id: number;
@@ -13,21 +14,43 @@ interface NeededIngredient {
   quantity: number;
 }
 
-const UNIT_ALIASES: Record<string, string> = {
-  cups: 'cup', c: 'cup',
-  tablespoon: 'tbsp', tablespoons: 'tbsp', tbs: 'tbsp', tbsps: 'tbsp',
-  teaspoon: 'tsp', teaspoons: 'tsp', tsps: 'tsp',
-  ounce: 'oz', ounces: 'oz', pound: 'lb', pounds: 'lb', lbs: 'lb',
-  gram: 'g', grams: 'g', kilogram: 'kg', kilograms: 'kg',
-  cloves: 'clove', cans: 'can', pinches: 'pinch', slices: 'slice', sprigs: 'sprig', stalks: 'stalk',
-  units: 'unit', count: 'unit', whole: 'unit', each: 'unit', piece: 'unit', pieces: 'unit',
-  breast: 'unit', breasts: 'unit', item: 'unit', items: 'unit', '': 'unit',
-};
+// Unit spelling lives with the conversion engine; re-exported for existing callers.
+export { normalizeUnit };
 
-export const normalizeUnit = (unit: string | null | undefined) => {
-  const key = String(unit || '').toLowerCase().trim().replace(/\.$/, '');
-  return UNIT_ALIASES[key] ?? key;
-};
+/**
+ * How much of `needed` (in `unit`) the matching pantry lots cover, drawing
+ * the lots down in use order. `left` carries each lot's remaining quantity
+ * (in the lot's own unit) across ingredients so two recipe lines can't both
+ * claim the same stock. Returns the part still to buy.
+ */
+export function drawFromLots(
+  lots: PantryRow[],
+  needed: number,
+  unit: string,
+  names: string[],
+  left: Map<number | string, number>
+): number {
+  let stillNeeded = needed;
+  let unconvertibleStock = false;
+  lots.forEach((lot, index) => {
+    const lotKey = lot.id ?? `${lot.ingredient_id}:${index}`;
+    const onHand = left.get(lotKey) ?? (Number(lot.quantity) || 0);
+    if (onHand <= 0 || stillNeeded <= 0) return;
+    const available = convertQuantityForNames(onHand, lot.unit, unit, [...names, lot.name]);
+    if (available === null) {
+      unconvertibleStock = true;
+      return;
+    }
+    if (available <= 0) return;
+    const used = Math.min(stillNeeded, available);
+    stillNeeded -= used;
+    left.set(lotKey, Math.max(0, onHand * (1 - used / available)));
+  });
+  // Stock in a unit that can't be compared ("1 bag" of something the recipe
+  // wants in cups): having some is treated as having enough, as before.
+  if (stillNeeded > 1e-9 && unconvertibleStock) return 0;
+  return stillNeeded > 1e-9 ? stillNeeded : 0;
+}
 
 export async function syncPlanGroceryList(
   client: PoolClient,
@@ -76,14 +99,15 @@ export async function syncPlanGroceryList(
   }
 
   const pantry = await client.query(
-    `SELECT p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple
+    `SELECT p.id, p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple,
+            p.storage_location, p.expiration_date, p.is_frozen
      FROM pantry p
      JOIN ingredients i ON i.id = p.ingredient_id
      WHERE p.household_id = $1`,
     [householdId]
   );
-  const findInPantry = pantryMatcher(pantry.rows);
-  const pantryLeft = new Map<number, number>();
+  const findLots = pantryMultiMatcher<PantryRow>(pantry.rows);
+  const lotLeft = new Map<number | string, number>();
 
   const list = await client.query(
     `SELECT ingredient_id, quantity, unit
@@ -95,18 +119,9 @@ export async function syncPlanGroceryList(
   let added = 0;
 
   for (const item of needed.values()) {
-    let neededQuantity = item.quantity;
-    const pantryItem = findInPantry(item.ingredientId, item.name);
-
-    if (pantryItem?.is_staple) continue;
-    const onHand = pantryItem
-      ? pantryLeft.get(pantryItem.ingredient_id) ?? (Number(pantryItem.quantity) || 0)
-      : 0;
-    if (pantryItem && onHand > 0) {
-      if (normalizeUnit(pantryItem.unit) !== item.unit) continue;
-      neededQuantity = Math.max(0, neededQuantity - onHand);
-      pantryLeft.set(pantryItem.ingredient_id, Math.max(0, onHand - item.quantity));
-    }
+    const lots = findLots(item.ingredientId, item.name);
+    if (lots.some((lot) => lot.is_staple)) continue;
+    const neededQuantity = drawFromLots(lots, item.quantity, item.unit, [item.name], lotLeft);
     if (neededQuantity <= 0) continue;
 
     const alreadyListed = existingItems

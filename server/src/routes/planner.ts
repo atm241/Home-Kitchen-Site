@@ -2,9 +2,10 @@ import express, { Request, Response } from 'express';
 import pool, { releaseClient } from '../config/database';
 import { receiptSpend } from './budget';
 import { syncPlanGroceryList } from '../services/planGrocery';
+import { emitHouseholdSync } from '../services/householdEvents';
 import {
   PlannerGoals, PlanMeal, Slot, SLOTS,
-  loadContext, generatePlan, alternatives, summarize, recipeCard, addDays, weekStart, sortMeals, PlannerContext,
+  loadContext, generatePlan, alternatives, summarize, recipeCard, addDays, weekStart, sortMeals, withReasons, PlannerContext,
 } from '../services/mealPlanner';
 
 const router = express.Router();
@@ -196,7 +197,7 @@ router.post('/evaluate', async (req: Request, res: Response) => {
   try {
     const goals = parseGoals(req.body.goals);
     const ctx = await contextFor(req.householdId!, goals);
-    const meals = sortMeals(parseMeals(req.body.meals, goals).filter((m) => ctx.recipes.has(m.recipe_id)));
+    const meals = withReasons(sortMeals(parseMeals(req.body.meals, goals).filter((m) => ctx.recipes.has(m.recipe_id))), goals, ctx);
     res.json({ meals, recipes: cards(meals, ctx), summary: summarize(meals, goals, ctx) });
   } catch (error) {
     console.error('Error evaluating meal plan:', error);
@@ -278,6 +279,8 @@ router.post('/commit', async (req: Request, res: Response) => {
     }
 
     await client.query('COMMIT');
+    if (meals.length > 0) emitHouseholdSync(householdId, 'meals', req.userId);
+    if (groceryAdded > 0) emitHouseholdSync(householdId, 'grocery', req.userId);
     res.status(201).json({ created: meals.length, grocery_added: groceryAdded, week_start_date: listWeek });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

@@ -12,10 +12,12 @@ import type {
   GroceryPrice,
   MealPortion,
   CookHistoryEntry,
-  CookDeductionSuggestion,
+  LeftoverItem,
+  LeftoverLocation,
+  StorageLocation,
   KitchenEvent,
-  PantryUsed,
 } from '../types';
+import { clearApiCache } from '../utils/apiCache';
 
 // Same origin everywhere: nginx proxies /api in production, and the Vite dev
 // server does in development (vite.config.ts).
@@ -45,6 +47,7 @@ api.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401 && getToken()) {
       clearToken();
+      clearApiCache();
       window.location.href = '/login';
     }
     return Promise.reject(error);
@@ -80,8 +83,14 @@ export interface SignupInput {
   signupCode?: string;
 }
 
+export interface AuthConfig {
+  signupCodeRequired: boolean;
+  deploymentMode?: 'self_hosted' | 'cloud';
+  cloudPriceLabel?: string;
+}
+
 export const authApi = {
-  config: () => api.get<{ signupCodeRequired: boolean }>('/auth/config'),
+  config: () => api.get<AuthConfig>('/auth/config'),
   signup: (data: SignupInput) =>
     api.post<{ token: string; user: AuthUser }>('/auth/signup', data),
   login: (data: { email: string; password: string }) =>
@@ -121,6 +130,8 @@ export const recipesApi = {
   importFromUrl: (url: string) => api.post<Recipe & { duplicate?: boolean }>('/recipes/import', { url }),
   pantryMatch: () => api.get<Record<number, PantryCoverage>>('/recipes/pantry-match'),
   importBulk: (urls: string[]) => api.post<BulkImportResult>('/recipes/import-bulk', { urls }),
+  importArchive: (data: { format: ArchiveFormat; filename?: string; data_base64: string }) =>
+    api.post<ArchiveImportResult>('/recipes/import-archive', data),
   importFromSpoonacular: (id: number) => api.post<Recipe>(`/recipes/import-spoonacular/${id}`),
   filterByNutrition: (params: { maxCarbs?: number; minProtein?: number; dietaryTag?: string }) =>
     api.get<Recipe[]>('/recipes/filter/nutritional', { params }),
@@ -210,6 +221,10 @@ export interface ParsedReceiptItem {
   unit: string;
   category: string;
   expiration_date: string | null;
+  /** Line price read off the receipt, when it could be. */
+  price?: number | null;
+  /** Package size printed on the line ("12 oz"), when there is one. */
+  package_size?: string | null;
 }
 
 export interface ParsedReceipt {
@@ -243,11 +258,65 @@ export interface ThawReminder {
   thaw_lead_days: number;
 }
 
+export interface NewLeftoverInput {
+  recipe_id?: number | null;
+  name: string;
+  servings_remaining: number;
+  storage_location?: LeftoverLocation;
+  expiration_date?: string | null;
+  notes?: string;
+}
+
+export interface LeftoverUpdate {
+  servings_remaining?: number;
+  storage_location?: LeftoverLocation;
+  expiration_date?: string | null;
+  notes?: string;
+}
+
+/** What the server returns when an update leaves no servings and it removes the leftover. */
+export interface DeletedLeftover {
+  deleted: true;
+  id: number;
+}
+
+export interface ReconcileReceiptItem {
+  ingredient_id?: number;
+  name: string;
+  quantity?: number;
+  unit?: string;
+  category?: string;
+  storage_location?: StorageLocation;
+  expiration_date?: string | null;
+  price?: number | null;
+  package_size?: string | null;
+  /** Put this line in the pantry (false: only record its price). */
+  stock_pantry?: boolean;
+}
+
+export interface ReconcileReceiptInput {
+  store_name?: string | null;
+  purchased_on?: string | null;
+  /** Counted against the grocery budget when set. */
+  total?: number | null;
+  /** Check off matching items on this week's grocery list. */
+  week_start_date?: string | null;
+  items: ReconcileReceiptItem[];
+}
+
+export interface ReconcileReceiptResult {
+  receipt_id: number | null;
+  stocked_count: number;
+  priced_count: number;
+  checked_off_count: number;
+}
+
 // Pantry
 export const pantryApi = {
   getAll: () => api.get<PantryItem[]>('/pantry'),
   getStaples: () => api.get<PantryItem[]>('/pantry/staples'),
-  add: (item: Partial<PantryItem>) => api.post<PantryItem>('/pantry', item),
+  /** Adds stock. Same-ingredient stock merges into an existing lot unless create_new_lot is set. */
+  add: (item: Partial<PantryItem> & { create_new_lot?: boolean }) => api.post<PantryItem>('/pantry', item),
   update: (id: number, item: Partial<PantryItem>) => api.put<PantryItem>(`/pantry/${id}`, item),
   remove: (id: number) => api.delete(`/pantry/${id}`),
   /** Move a frozen item to the fridge (clears the frozen flag, sets a fridge expiry). */
@@ -260,6 +329,9 @@ export const pantryApi = {
     api.post('/pantry/consume-servings', data),
   parseReceipt: (data: { image: string; mediaType: string }) =>
     api.post<ParsedReceipt>('/pantry/parse-receipt', data),
+  /** One request for a scanned receipt: stock the pantry, log prices and the total, check off the list. */
+  reconcileReceipt: (data: ReconcileReceiptInput) =>
+    api.post<ReconcileReceiptResult>('/pantry/reconcile-receipt', data),
   useItUp: (days = 5) =>
     api.get<UseItUpResult>('/pantry/use-it-up', { params: { days } }),
   suggestedExpiry: (name: string, category?: string) =>
@@ -267,6 +339,11 @@ export const pantryApi = {
       params: { name, category },
     }),
   lookupBarcode: (code: string) => api.get<BarcodeProduct>(`/pantry/barcode/${code}`),
+  getLeftovers: () => api.get<LeftoverItem[]>('/pantry/leftovers'),
+  addLeftover: (data: NewLeftoverInput) => api.post<LeftoverItem>('/pantry/leftovers', data),
+  updateLeftover: (id: number, data: LeftoverUpdate) =>
+    api.patch<LeftoverItem | DeletedLeftover>(`/pantry/leftovers/${id}`, data),
+  deleteLeftover: (id: number) => api.delete(`/pantry/leftovers/${id}`),
   /** Record an item (or part of it) as thrown away. Without a quantity, the whole item. */
   toss: (id: number, quantity?: number) =>
     api.post<{ removed: boolean; tossed: number | null; unit: string | null; remaining: number }>(
@@ -394,6 +471,23 @@ export interface BulkImportResult {
   }>;
 }
 
+export type ArchiveFormat = 'auto' | 'paprika' | 'mealie' | 'tandoor';
+
+export interface ArchiveImportRecipeResult {
+  id?: number;
+  name: string;
+  status: 'imported' | 'skipped' | 'failed';
+  error?: string;
+}
+
+export interface ArchiveImportResult {
+  format: 'paprika' | 'mealie' | 'tandoor';
+  imported: number;
+  skipped: number;
+  failed: number;
+  recipes: ArchiveImportRecipeResult[];
+}
+
 export interface IngredientCombo {
   id: string;
   ingredients: Array<{ name: string; image?: string }>;
@@ -416,22 +510,67 @@ export const recommendationsApi = {
 };
 
 // Cook History
+export interface DeductionPreviewItem {
+  ingredient_id: number;
+  ingredient_name: string;
+  required_quantity: number | null;
+  required_unit: string | null;
+  matched_lot: {
+    pantry_id: number;
+    ingredient_name: string;
+    storage_location: StorageLocation;
+    quantity: number | null;
+    unit: string | null;
+    is_staple: boolean;
+    expiration_date: string | null;
+  } | null;
+  /** Amount to take off the lot, in deduct_unit. Null when the units can't be converted. */
+  suggested_deduct: number | null;
+  deduct_unit: string | null;
+  selected_by_default: boolean;
+  convertible: boolean;
+}
+
+export interface DeductionPreview {
+  recipe_id: number;
+  recipe_name: string;
+  recipe_servings: number;
+  servings_cooked: number;
+  items: DeductionPreviewItem[];
+}
+
+export interface CookDeductionInput {
+  pantry_id: number;
+  deduct_quantity?: number | null;
+  /** Used the whole lot: remove it rather than subtracting. */
+  remove_lot?: boolean;
+}
+
+export interface CookLeftoverInput {
+  servings: number;
+  storage_location?: LeftoverLocation;
+  expiration_date?: string | null;
+  notes?: string;
+}
+
+export interface CookLogInput {
+  recipe_id?: number;
+  recipe_name: string;
+  servings_cooked?: number;
+  /** Pantry lots to take down, applied with the log in one request. */
+  deductions?: CookDeductionInput[];
+  /** Save what's left over as a leftover. */
+  leftover?: CookLeftoverInput;
+}
+
 export const cookHistoryApi = {
   getAll: (limit?: number) =>
     api.get<CookHistoryEntry[]>('/cook-history', limit ? { params: { limit } } : undefined),
-  /** Suggested pantry deductions for cooking a recipe, to review before logging. */
-  preview: (recipeId: number, servingsCooked: number) =>
-    api.post<{ rows: CookDeductionSuggestion[] }>('/cook-history/preview', {
-      recipe_id: recipeId, servings_cooked: servingsCooked,
-    }),
-  /** Log a cook; deductions (in the pantry's units) come out of the pantry in the same step. */
-  log: (entry: {
-    recipe_id?: number;
-    recipe_name: string;
-    servings_cooked?: number;
-    deductions?: { pantry_id: number; quantity: number }[];
-  }) => api.post<CookHistoryEntry & { pantry_used: PantryUsed[] }>('/cook-history', entry),
-  /** restore puts back what the cook took out of the pantry (the Undo right after logging). */
+  /** What cooking this recipe would take out of the pantry, without changing anything. */
+  previewDeduction: (recipeId: number, servingsCooked?: number) =>
+    api.post<DeductionPreview>('/cook-history/preview-deduction', { recipe_id: recipeId, servings_cooked: servingsCooked }),
+  log: (entry: CookLogInput) => api.post<CookHistoryEntry>('/cook-history', entry),
+  /** restore puts back what the cook took out of the pantry, and its leftovers (the Undo right after logging). */
   delete: (id: number, restore = false) =>
     api.delete<{ restored: number }>(`/cook-history/${id}`, restore ? { params: { restore: true } } : undefined),
 };
@@ -476,6 +615,8 @@ export interface PlanMeal {
   servings: number;
   pinned?: boolean;
   existing_id?: number;
+  /** Up to 2 short, display-only explanations, e.g. "Uses expiring spinach", "Shares cilantro", "On sale". */
+  reasons?: string[];
 }
 
 export interface PlanRecipeCard {
@@ -518,6 +659,14 @@ export interface PlanSummary {
   unpriced_ingredients: number;
   /** A guess for the unpriced ingredients, at the median known product price. */
   estimated_unpriced_cost?: number;
+  /** Pantry items close to expiry that the plan uses up. */
+  expiring_items_used?: string[];
+  /** Fresh ingredients bought once and shared across several meals. */
+  shared_perishables?: string[];
+  /** Dollar value of what the plan draws from the pantry instead of buying. */
+  pantry_savings_estimate?: number;
+  /** Where ingredient prices came from. */
+  price_source?: 'store' | 'receipt' | 'mixed' | 'none';
   used_goals: { calories: number | null; protein: number | null; fiber: number | null; carbs: number | null; fat: number | null };
 }
 
@@ -599,6 +748,34 @@ export interface PriceEstimateItem {
   price: number | null;
   /** Set when price is a sale price. */
   regular_price: number | null;
+  /** Where the store shelves it ("Aisle 7", "Produce"). */
+  aisle?: string | null;
+  /** 'receipt' when the price comes from the household's own receipts rather than the store. */
+  source?: 'store' | 'receipt' | null;
+  /** The store a receipt price was paid at. */
+  store_name?: string | null;
+}
+
+export interface PriceHistoryEntry {
+  ingredient_key: string;
+  ingredient_name: string;
+  latest_price: number;
+  latest_store: string;
+  latest_on: string;
+  best_price: number;
+  best_store: string;
+  observations: Array<{
+    store_name: string;
+    price: number;
+    unit: string | null;
+    package_size: string | null;
+    observed_on: string;
+  }>;
+}
+
+export interface AisleOrder {
+  store_name: string;
+  aisle_order: string[];
 }
 
 export interface PriceEstimate {
@@ -616,4 +793,76 @@ export const storesApi = {
     api.get<PriceEstimate>('/stores/estimate', { params: { week_start_date: weekStartDate } }),
   recipeEstimates: (weekStartDate: string) =>
     api.get<RecipePriceEstimates>('/stores/recipe-estimates', { params: { week_start_date: weekStartDate } }),
+  /** Prices recorded from the household's receipts, optionally filtered by name. */
+  priceHistory: (q?: string) =>
+    api.get<PriceHistoryEntry[]>('/stores/price-history', q ? { params: { q } } : undefined),
+  getAisleOrder: (storeName: string) =>
+    api.get<AisleOrder>('/stores/aisle-order', { params: { store: storeName } }),
+  saveAisleOrder: (storeName: string, aisleOrder: string[]) =>
+    api.put<AisleOrder>('/stores/aisle-order', { store_name: storeName, aisle_order: aisleOrder }),
+};
+
+// Live household sync. EventSource can't send an Authorization header, so the
+// stream is opened with a short-lived one-time ticket fetched here first.
+export type SyncTopic = 'grocery' | 'pantry' | 'meals' | 'leftovers';
+
+export const eventsApi = {
+  ticket: () => api.post<{ ticket: string }>('/events/ticket'),
+};
+
+// Web push: expiring-food reminders and household alerts.
+export interface PushConfig {
+  configured: boolean;
+  publicKey: string | null;
+  subscribed: boolean;
+  notifyHour: number;
+  timezone: string;
+}
+
+export const pushApi = {
+  config: () => api.get<PushConfig>('/push/config'),
+  subscribe: (data: {
+    subscription: { endpoint: string; keys: { p256dh: string; auth: string } };
+    notifyHour?: number;
+    timezone?: string;
+  }) => api.post<{ subscribed: boolean; notifyHour: number; timezone: string }>('/push/subscribe', data),
+  updatePreferences: (data: { notifyHour?: number; timezone?: string; enabled?: boolean }) =>
+    api.patch<{ notifyHour: number; timezone: string; enabled: boolean }>('/push/preferences', data),
+  unsubscribe: (endpoint?: string) =>
+    api.delete<{ subscribed: boolean }>('/push/subscribe', endpoint ? { data: { endpoint } } : undefined),
+  sendTest: () => api.post<{ sent: number }>('/push/test'),
+};
+
+// Simmer Cloud billing & AI quotas (active only when deployment_mode === 'cloud').
+export interface BillingSubscription {
+  plan: 'trial' | 'cloud' | 'free' | 'past_due' | 'canceled';
+  status: string;
+  active: boolean;
+  trial_ends_at: string | null;
+  days_left_in_trial: number | null;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+}
+
+export interface AiQuotaStat {
+  used: number;
+  limit: number;
+}
+
+export interface BillingStatus {
+  deployment_mode: 'self_hosted' | 'cloud';
+  billing_configured: boolean;
+  price_label: string;
+  subscription: BillingSubscription;
+  ai_limits: {
+    video: AiQuotaStat;
+    photo: AiQuotaStat;
+    receipt: AiQuotaStat;
+  };
+}
+
+export const billingApi = {
+  status: () => api.get<BillingStatus>('/billing/status'),
+  createCheckout: () => api.post<{ url: string }>('/billing/checkout'),
+  createPortal: () => api.post<{ url: string }>('/billing/portal'),
 };

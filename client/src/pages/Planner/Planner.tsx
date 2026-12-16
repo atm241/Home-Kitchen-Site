@@ -44,6 +44,27 @@ const toCard = (r: Recipe): PlanRecipeCard => ({
 
 const key = (m: { date: string; slot: MealSlot }) => `${m.date}|${m.slot}`;
 
+// Reasons are display-only; keep them out of what we send back to the server.
+const forRequest = (list: PlanMeal[]): PlanMeal[] =>
+  list.map(({ date, slot, recipe_id, servings, pinned, existing_id }) => ({ date, slot, recipe_id, servings, pinned, existing_id }));
+
+const reasonTone = (reason: string): string => {
+  if (/expir/i.test(reason)) return styles.reasonExpiring;
+  if (/^shares?\b/i.test(reason)) return styles.reasonShared;
+  if (/sale/i.test(reason)) return styles.reasonSale;
+  return styles.reasonNeutral;
+};
+
+const listPreview = (names: string[], max = 3) =>
+  names.length > max ? `${names.slice(0, max).join(', ')} +${names.length - max} more` : names.join(', ');
+
+const PRICE_SOURCE_TEXT: Record<NonNullable<PlanSummary['price_source']>, string> = {
+  store: 'from recent store prices',
+  receipt: 'from your receipts',
+  mixed: 'from store + receipt prices',
+  none: 'from typical prices',
+};
+
 const Planner: React.FC = () => {
   const navigate = useNavigate();
   const [status, setStatus] = useState<PlannerStatus | null>(null);
@@ -115,7 +136,7 @@ const Planner: React.FC = () => {
     setBusy('generate');
     setError(null);
     try {
-      const res = await plannerApi.generate({ goals: g, pinned, seed: Math.floor(Math.random() * 1e9) });
+      const res = await plannerApi.generate({ goals: g, pinned: forRequest(pinned), seed: Math.floor(Math.random() * 1e9) });
       setMeals(res.data.meals);
       setRecipes(res.data.recipes);
       setSummary(res.data.summary);
@@ -157,7 +178,7 @@ const Planner: React.FC = () => {
     if (!goals) return;
     const request = ++evaluateRequest.current;
     try {
-      const res = await plannerApi.evaluate({ goals, meals: next });
+      const res = await plannerApi.evaluate({ goals, meals: forRequest(next) });
       if (request !== evaluateRequest.current) return;
       setSummary(res.data.summary);
       setRecipes((r) => ({ ...r, ...res.data.recipes }));
@@ -187,7 +208,7 @@ const Planner: React.FC = () => {
     if (!allRecipes) recipesApi.getAll().then((r) => setAllRecipes(r.data)).catch(() => setAllRecipes([]));
     const request = ++pickerRequest.current;
     try {
-      const res = await plannerApi.alternatives({ goals, meals, ...target });
+      const res = await plannerApi.alternatives({ goals, meals: forRequest(meals), ...target });
       if (request !== pickerRequest.current) return;
       setRecipes((r) => ({ ...r, ...res.data.recipes }));
       setPickerIds(res.data.recipe_ids);
@@ -203,7 +224,7 @@ const Planner: React.FC = () => {
     setBusy('save');
     setError(null);
     try {
-      const res = await plannerApi.commit({ goals, meals, add_to_grocery: addToGrocery });
+      const res = await plannerApi.commit({ goals, meals: forRequest(meals), add_to_grocery: addToGrocery });
       navigate('/plan', { state: { planSaved: res.data } });
     } catch (err) {
       setError(errorMessage(err, "Couldn't save the plan"));
@@ -414,6 +435,10 @@ const Planner: React.FC = () => {
 
   // ---------- Step 2: review ----------
   const calorieTarget = summary?.calorie_target ?? null;
+  const expiring = summary?.expiring_items_used ?? [];
+  const shared = summary?.shared_perishables ?? [];
+  const savings = summary?.pantry_savings_estimate ?? 0;
+  const priceSource = PRICE_SOURCE_TEXT[summary?.price_source ?? 'store'];
   const weeks: string[][] = [];
   dates.forEach((d, i) => {
     if (i % 7 === 0) weeks.push([]);
@@ -485,6 +510,8 @@ const Planner: React.FC = () => {
               </span>
               <span className={styles.statLabel}>
                 estimated grocery cost
+                {summary.price_source === 'receipt' && ' · from your receipts'}
+                {summary.price_source === 'mixed' && ' · store + receipt prices'}
                 {summary.unpriced_ingredients > 0 && (summary.estimated_unpriced_cost
                   ? ` · ~$${summary.estimated_unpriced_cost.toFixed(0)} of it guessed for ${summary.unpriced_ingredients} unpriced item${summary.unpriced_ingredients === 1 ? '' : 's'}`
                   : ` · ${summary.unpriced_ingredients} ingredients unpriced`)}
@@ -498,6 +525,30 @@ const Planner: React.FC = () => {
             </div>
           )}
         </div>
+      )}
+
+      {summary && (expiring.length > 0 || shared.length > 0 || savings > 0) && (
+        <ul className={styles.wasteStrip} aria-label="Waste and savings">
+          {expiring.length > 0 && (
+            <li className={styles.wasteExpiring} title={expiring.join(', ')}>
+              <Icon name="clock" size={14} />
+              <span>Uses expiring: {listPreview(expiring)}</span>
+            </li>
+          )}
+          {shared.length > 0 && (
+            <li className={styles.wasteShared} title={shared.join(', ')}>
+              <Icon name="swap" size={14} />
+              <span>Shared fresh items: {shared.length}</span>
+              <span className={styles.srOnly}> ({shared.join(', ')})</span>
+            </li>
+          )}
+          {savings > 0 && (
+            <li className={styles.wasteSavings}>
+              <Icon name="pantry" size={14} />
+              <span>{savings < 1 ? 'Under $1' : `~$${Math.round(savings)}`} saved from pantry</span>
+            </li>
+          )}
+        </ul>
       )}
 
       {(warnings.length > 0 || suggestStaples) && (
@@ -522,7 +573,7 @@ const Planner: React.FC = () => {
       )}
       {summary && summary.priced_ingredients > 0 && (
         <p className={styles.priceNote}>
-          Package-based estimate from recent store prices, after pantry items: fresh food is counted once per shopping week, long-life staples like rice and spices once for the whole plan. Items without a store price are guessed at a typical package price.
+          Package-based estimate {priceSource}, after pantry items: fresh food is counted once per shopping week, long-life staples like rice and spices once for the whole plan. Items without a known price are guessed at a typical package price.
         </p>
       )}
 
@@ -588,6 +639,13 @@ const Planner: React.FC = () => {
                                   r.estimated_cost !== null && r.unpriced_ingredients > 0 ? `${r.unpriced_ingredients} unpriced` : '',
                                 ].filter(Boolean).join(' · ')}
                               </span>
+                              {!!meal.reasons?.length && (
+                                <span className={styles.reasons}>
+                                  {meal.reasons.slice(0, 2).map((reason, i) => (
+                                    <span key={`${i}-${reason}`}className={`${styles.reason} ${reasonTone(reason)}`}>{reason}</span>
+                                  ))}
+                                </span>
+                              )}
                             </span>
                           </button>
                           {!locked && (

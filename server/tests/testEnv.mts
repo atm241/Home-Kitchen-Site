@@ -16,6 +16,18 @@ export const testEnv: Record<string, string> = {
   // of reaching the real API.
   ANTHROPIC_API_KEY: '',
   ANTHROPIC_BASE_URL: 'http://127.0.0.1:9',
+  // Same for the other AI providers: always Anthropic-with-no-key unless a
+  // test opts in, and any other provider's call goes nowhere.
+  AI_PROVIDER: '',
+  AI_API_KEY: '',
+  AI_BASE_URL: 'http://127.0.0.1:9',
+  AI_MODEL: '',
+  AI_FAST_MODEL: '',
+  AI_VISION_MODEL: '',
+  VIDEO_IMPORT_MODEL: '',
+  OPENAI_API_KEY: '',
+  GEMINI_API_KEY: '',
+  OLLAMA_BASE_URL: '',
   SPOONACULAR_API_KEY: '',
   INSTAGRAM_OEMBED_TOKEN: '',
   KROGER_CLIENT_ID: '',
@@ -24,6 +36,20 @@ export const testEnv: Record<string, string> = {
   AI_DAILY_LIMIT_VIDEO: '',
   AI_DAILY_LIMIT_PHOTO: '',
   AI_DAILY_LIMIT_RECEIPT: '',
+  MEDIA_WORKER_URL: '',
+  MEDIA_WORKER_SECRET: '',
+  DEPLOYMENT_MODE: 'self_hosted',
+  CLOUD_PRICE_LABEL: '',
+  CLOUD_TRIAL_DAYS: '',
+  STRIPE_SECRET_KEY: '',
+  STRIPE_PRICE_ID: '',
+  STRIPE_WEBHOOK_SECRET: '',
+  S3_BUCKET: '',
+  S3_ENDPOINT: '',
+  S3_REGION: '',
+  S3_ACCESS_KEY_ID: '',
+  S3_SECRET_ACCESS_KEY: '',
+  S3_PUBLIC_URL: '',
 };
 
 /** Refuses anything but a database whose name ends in _test. */

@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { authApi, AuthUser, Household, SignupInput, getToken, setToken, clearToken } from '../services/api';
 import { forgetPending } from '../utils/groceryQueue';
+import { forgetPendingAdds } from '../utils/offlineMutations';
+import { clearApiCache } from '../utils/apiCache';
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -57,8 +59,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = () => {
     clearToken();
-    // Unsent check-offs belong to this account; don't send them as the next one.
+    // Unsent check-offs and adds belong to this account; don't send them as the next one.
     forgetPending();
+    forgetPendingAdds();
+    // Same for the offline copy of this account's data.
+    clearApiCache();
     setUser(null);
     setHousehold(null);
   };

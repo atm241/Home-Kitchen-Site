@@ -9,9 +9,12 @@ import { createPantrySignature } from '../utils/pantrySignature';
 import { cacheExpiry } from '../utils/recommendationCache';
 import { getExpirationDate } from '../services/shelfLife';
 import { displayName } from '../services/shoppingTerm';
-import { pantryMatcher } from '../services/pantryMatch';
+import { pantryMultiMatcher, PantryRow } from '../services/pantryMatch';
+import { convertQuantityForNames } from '../services/unitConversion';
+import { inferStorageLocation } from '../services/storageLocation';
 import { recordEvent } from '../services/kitchenEvents';
 import { syncPlanGroceryList } from '../services/planGrocery';
+import { syncOnSuccess } from '../services/householdEvents';
 
 // Each row also carries display_name, a tidy name for the list ("c. heavy
 // cream" -> "Heavy cream"). ingredient_name stays the recipe's full line.
@@ -21,6 +24,10 @@ const withDisplayName = <T extends { ingredient_name: string }>(row: T) => ({
 });
 
 const router = express.Router();
+
+// Every change here updates the list on the household's other phones;
+// stocking the pantry from it updates their pantry too.
+router.use(syncOnSuccess((req) => req.path === '/add-to-pantry' ? ['grocery', 'pantry'] : 'grocery'));
 
 // Get grocery list for a specific week
 router.get('/', async (req: Request, res: Response) => {
@@ -375,36 +382,49 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
     `, [week_start_date, householdId]);
 
     // The pantry keeps what was bought under its tidy name ("Garlic", not
-    // "garlic cloves, minced"), and restocks a pantry item that is already
-    // the same thing, so recipe lines for one item land on one pantry row.
-    const pantryRows = (await client.query(
-      `SELECT p.id, p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple
+    // "garlic cloves, minced"), and restocks a lot that is already the same
+    // thing, so recipe lines for one item land on one pantry row. Fresh
+    // categories go to the fridge, the rest to the shelf; frozen lots are
+    // never topped up with fresh groceries.
+    type Lot = PantryRow & { id: number; storage_location: string };
+    const pantryRows: Lot[] = (await client.query(
+      `SELECT p.id, p.ingredient_id, i.name, p.quantity, p.unit, p.is_staple,
+              p.storage_location, p.expiration_date, p.is_frozen
        FROM pantry p JOIN ingredients i ON i.id = p.ingredient_id WHERE p.household_id = $1`,
       [householdId]
     )).rows;
-    let findInPantry = pantryMatcher(pantryRows);
+    let findLots = pantryMultiMatcher(pantryRows);
 
     let addedCount = 0;
 
     for (const item of purchasedItems.rows) {
       const name = displayName(item.ingredient_name);
+      const location = inferStorageLocation(item.category);
       // Shelf life runs from today — the items are being bought now
       const expirationDate = await getExpirationDate(name, item.category);
-      const existing = findInPantry(item.ingredient_id, item.ingredient_name);
+      const fresh = findLots(item.ingredient_id, item.ingredient_name).filter((lot) => !lot.is_frozen);
+      // Prefer the lot in the expected place; otherwise wherever this
+      // household already keeps it.
+      const existing = fresh.find((lot) => lot.storage_location === location) ?? fresh[0];
 
-      if (existing) {
-        // Restocking: add to the quantity when the units agree (or the old
-        // stock had run out), and push the expiration out to the fresher of
-        // the two, so old stock doesn't keep the item flagged.
-        const oldQty = Number(existing.quantity) || 0;
-        const sameUnit = (existing.unit || 'unit') === (item.unit || 'unit');
-        const [quantity, unit] = sameUnit
-          ? [oldQty + (Number(item.quantity) || 0), existing.unit]
-          : oldQty <= 0 ? [item.quantity, item.unit] : [oldQty, existing.unit];
+      // Restocking adds to the quantity when the units can be compared (or the
+      // old stock had run out), and pushes the expiration out to the fresher
+      // of the two, so old stock doesn't keep the item flagged.
+      const oldQty = existing ? Number(existing.quantity) || 0 : 0;
+      const boughtQty = Number(item.quantity) || 0;
+      const added = existing && oldQty > 0
+        ? convertQuantityForNames(boughtQty, item.unit || 'unit', existing.unit || 'unit', [name, existing.name])
+        : null;
+
+      if (existing && (oldQty <= 0 || added !== null)) {
+        const [quantity, unit] = oldQty <= 0
+          ? [item.quantity, item.unit]
+          : [Math.round((oldQty + added!) * 100) / 100, existing.unit];
         await client.query(`
           UPDATE pantry
           SET quantity = $1, unit = $2,
-              expiration_date = GREATEST(expiration_date, $3::date)
+              expiration_date = GREATEST(expiration_date, $3::date),
+              last_updated = CURRENT_TIMESTAMP
           WHERE id = $4
         `, [quantity, unit, expirationDate, existing.id]);
         existing.quantity = quantity;
@@ -414,9 +434,10 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
           itemName: existing.name, quantity: item.quantity, unit: item.unit, details: { from: 'grocery_list' },
         });
       } else {
+        // A new lot: nothing on hand yet, or stock in a unit that can't be added up.
         // The tidy name's own ingredient, made if the household doesn't have it yet.
-        let ingredientId = item.ingredient_id;
-        if (name.toLowerCase() !== String(item.ingredient_name).trim().toLowerCase()) {
+        let ingredientId = existing?.ingredient_id ?? item.ingredient_id;
+        if (!existing && name.toLowerCase() !== String(item.ingredient_name).trim().toLowerCase()) {
           const found = await client.query(
             'SELECT id FROM ingredients WHERE LOWER(name) = LOWER($1) AND household_id = $2 ORDER BY id LIMIT 1',
             [name, householdId]
@@ -428,19 +449,20 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
           )).rows[0].id;
         }
         const inserted = await client.query(
-          `INSERT INTO pantry (household_id, ingredient_id, quantity, unit, expiration_date, is_staple)
-           VALUES ($1, $2, $3, $4, $5, false)
-           ON CONFLICT (household_id, ingredient_id) DO UPDATE SET
-             quantity = COALESCE(pantry.quantity, 0) + COALESCE(EXCLUDED.quantity, 0),
-             expiration_date = GREATEST(pantry.expiration_date, EXCLUDED.expiration_date)
+          `INSERT INTO pantry (household_id, ingredient_id, quantity, unit, expiration_date, is_staple, storage_location)
+           VALUES ($1, $2, $3, $4, $5, false, $6)
            RETURNING id`,
-          [householdId, ingredientId, item.quantity, item.unit, expirationDate]
+          [householdId, ingredientId, item.quantity, item.unit, expirationDate, location]
         );
-        pantryRows.push({ id: inserted.rows[0].id, ingredient_id: ingredientId, name, quantity: item.quantity, unit: item.unit, is_staple: false });
-        findInPantry = pantryMatcher(pantryRows);
+        pantryRows.push({
+          id: inserted.rows[0].id, ingredient_id: ingredientId, name: existing?.name ?? name,
+          quantity: item.quantity, unit: item.unit, is_staple: false,
+          storage_location: location, expiration_date: expirationDate, is_frozen: false,
+        });
+        findLots = pantryMultiMatcher(pantryRows);
         await recordEvent(client, {
           householdId: householdId!, userId: req.userId, kind: 'stocked', ingredientId,
-          itemName: name, quantity: item.quantity, unit: item.unit, details: { from: 'grocery_list' },
+          itemName: existing?.name ?? name, quantity: item.quantity, unit: item.unit, details: { from: 'grocery_list' },
         });
       }
 
@@ -463,7 +485,8 @@ router.post('/add-to-pantry', async (req: Request, res: Response) => {
           ORDER BY i.name ASC
         `, [householdId]);
 
-        const ingredientNames = pantryResult.rows.map(row => row.name);
+        // One name per ingredient, however many lots it has.
+        const ingredientNames: string[] = Array.from(new Set(pantryResult.rows.map(row => row.name)));
         const pantrySignature = createPantrySignature(ingredientNames);
 
         // Fetch and cache new recipe recommendations
