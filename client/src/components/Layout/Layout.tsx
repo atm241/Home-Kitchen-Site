@@ -28,6 +28,13 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   // Resetting a housemate's forgotten password
   const [showResetModal, setShowResetModal] = useState(false);
   const [showAccountDialog, setShowAccountDialog] = useState(false);
+  const [supportUrl, setSupportUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    authApi.config()
+      .then((r) => setSupportUrl(r.data.supportUrl || null))
+      .catch(() => {});
+  }, []);
   const [members, setMembers] = useState<HouseholdMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
   const [resetTargetId, setResetTargetId] = useState<number | ''>('');
@@ -242,6 +249,17 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                   >
                     <Icon name="download" size={18} /> Your data &amp; devices
                   </button>
+                  {supportUrl && (
+                    <a
+                      href={supportUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`${styles.menuItem} ${styles.supportItem}`}
+                      onClick={() => setShowAccountMenu(false)}
+                    >
+                      <Icon name="heart" size={18} /> Support Simmer
+                    </a>
+                  )}
                   <div className={styles.menuDivider} />
                   <button className={`${styles.menuItem} ${styles.logoutItem}`} onClick={handleLogout}>
                     <Icon name="logout" size={18} /> Log out
