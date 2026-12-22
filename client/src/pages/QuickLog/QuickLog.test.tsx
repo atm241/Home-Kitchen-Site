@@ -188,4 +188,19 @@ describe('quick log', () => {
     fireEvent.submit(box.closest('form')!);
     expect(screen.getByRole('button', { name: 'More Bacon' })).toBeInTheDocument();
   });
+
+  it('shows how much there is, and lets a whole one go down to part of it', async () => {
+    mocks.getAll.mockResolvedValue({ data: [item(2, 'Eggs', '12.00', 'count'), item(1, 'Bacon', '2.00', 'unit')] });
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: 'Bacon' }));
+    expect(screen.getByText('1 of 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Less Bacon' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Less Bacon' }));
+    expect(screen.getByText('½ of 2')).toBeInTheDocument();
+    submit();
+    await waitFor(() => expect(mocks.log).toHaveBeenCalled());
+    expect(sent()).toEqual([{ pantry_id: 1, deduct_quantity: 0.5 }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Eggs' }));
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+  });
 });

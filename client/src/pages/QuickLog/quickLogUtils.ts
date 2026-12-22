@@ -54,15 +54,28 @@ export const stepFor = (unit?: string): number =>
 
 const isWhole = (unit?: string) => !unit || /^(units?|count|each)$/i.test(unit.trim());
 
-/** What + and − change it by. A single "1 unit" is often a whole pack, so it goes down in quarters. */
-export const foodStep = (food: Food): number =>
-  isWhole(food.unit) && food.total !== null && food.total <= 1 ? 0.25 : stepFor(food.unit);
+/**
+ * The next amount up or down. One whole thing may be a pack, so below 1 it
+ * goes in quarters. Going down from the smallest amount returns 0.
+ */
+export const nextAmount = (food: Food, amount: number, direction: 1 | -1): number => {
+  const step = isWhole(food.unit) && (direction > 0 ? amount < 1 : amount <= 1) ? 0.25 : stepFor(food.unit);
+  const next = amount + direction * step;
+  if (direction > 0) return Math.min(next, food.total ?? next);
+  return amount <= step + 0.001 ? 0 : Math.max(next, isWhole(food.unit) ? 0.25 : step);
+};
 
 export const formatAmount = (amount: number, unit?: string): string => {
   if (/^dozens?$/i.test(unit || '')) return String(Math.round(amount * 12));
   const n = amount === 0.25 ? '¼' : amount === 0.5 ? '½' : amount === 0.75 ? '¾' : String(round(amount));
   return !unit || /^(count|unit|each)$/i.test(unit) ? n : `${n} ${unit}`;
 };
+
+/** The picked amount. Bare numbers say how many there are, so "1 of 1" can't pass for one slice. */
+export const amountLabel = (food: Food, amount: number): string =>
+  isWhole(food.unit) && food.total !== null
+    ? `${formatAmount(amount, food.unit)} of ${formatAmount(food.total, food.unit)}`
+    : formatAmount(amount, food.unit);
 
 /**
  * Groups the pantry by food, keeping the API's eat-first order. Freezer lots
@@ -103,7 +116,7 @@ const pickAmount = (food: Food, wanted: number): Pick =>
 export const pickFood = (food: Food, used: KitchenEvent[]): Pick => {
   const last = used.find((e) => !e.recipe_id && same(e.item_name, food.name) && sameUnit(e.unit, food.unit) && Number(e.quantity) > 0);
   // A lone "1 count" may be one avocado; a lone "1 unit" is usually a pack off a receipt.
-  const first = /^units?$/i.test(food.unit || '') ? foodStep(food) : stepFor(food.unit);
+  const first = /^units?$/i.test(food.unit || '') && (food.total ?? 0) <= 1 ? 0.25 : stepFor(food.unit);
   return pickAmount(food, last ? Number(last.quantity) : first);
 };
 

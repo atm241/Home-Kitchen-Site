@@ -5,7 +5,7 @@ import { CookHistoryEntry, KitchenEvent, PantryItem } from '../../types';
 import { useHouseholdSync } from '../../hooks/useHouseholdSync';
 import Icon from '../../components/Icon/Icon';
 import {
-  Pick, RecentMeal, describeTaken, foodStep, formatAmount, groupFoods, mealName, pickFood, picksForRepeat, recentMeals,
+  Pick, RecentMeal, amountLabel, describeTaken, groupFoods, mealName, nextAmount, pickFood, picksForRepeat, recentMeals,
   sortForPicking, toDeductions,
 } from './quickLogUtils';
 import styles from './QuickLog.module.css';
@@ -54,7 +54,6 @@ const QuickLog: React.FC = () => {
   const exact = foods.find((food) => food.name.toLowerCase() === typed.toLowerCase());
 
   const add = (pick: Pick) => {
-    setLogged(null);
     setUndone(false);
     setError(null);
     setPicks((prev) => (prev.some((p) => p.name.toLowerCase() === pick.name.toLowerCase()) ? prev : [...prev, pick]));
@@ -210,10 +209,10 @@ const QuickLog: React.FC = () => {
       <div className={`${styles.bar} ${picks.length ? styles.barOn : ''}`}>
         {picks.length > 0 && (
           <ul className={styles.picks}>
-            {picks.map((pick) => {
+            {/* Newest first, so the food just tapped is in view. */}
+            {[...picks].reverse().map((pick) => {
               const { amount, name } = pick;
               const food = foods.find((f) => f.id === pick.foodId);
-              const step = food ? foodStep(food) : 1;
               const adjustable = food && food.total !== null && amount !== null;
               return (
                 <li key={name} className={styles.pick}>
@@ -222,15 +221,19 @@ const QuickLog: React.FC = () => {
                     <span className={styles.stepper}>
                       <button
                         type="button"
-                        aria-label={amount <= step ? `Remove ${name}` : `Less ${name}`}
-                        onClick={() => (amount <= step ? remove(name) : change(name, { amount: Math.max(step, amount - step) }))}
+                        aria-label={nextAmount(food, amount, -1) === 0 ? `Remove ${name}` : `Less ${name}`}
+                        onClick={() => {
+                          const less = nextAmount(food, amount, -1);
+                          if (less === 0) remove(name);
+                          else change(name, { amount: less });
+                        }}
                       >−</button>
-                      <span aria-live="polite">{formatAmount(amount, food.unit)}</span>
+                      <span aria-live="polite">{amountLabel(food, amount)}</span>
                       <button
                         type="button"
                         aria-label={`More ${name}`}
                         disabled={amount >= food.total!}
-                        onClick={() => change(name, { amount: Math.min(food.total!, amount + step) })}
+                        onClick={() => change(name, { amount: nextAmount(food, amount, 1) })}
                       >+</button>
                     </span>
                   )}
