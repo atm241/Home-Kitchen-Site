@@ -1,6 +1,7 @@
 // Sign-up controls, signing out everywhere, data export and account deletion.
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
+import { DEFAULT_SUPPORT_URL } from '../src/config/deployment';
 import pool from '../src/config/database';
 import { app, signUp, createRecipe, uniqueEmail, PASSWORD } from './helpers';
 
@@ -20,6 +21,7 @@ describe('sign-up code', () => {
     expect((await request(app).get('/api/auth/config')).body).toEqual({
       signupCodeRequired: false,
       deploymentMode: 'self_hosted',
+      supportUrl: DEFAULT_SUPPORT_URL,
     });
     const owner = await signUp(); // before the code is set
     const invite = (await owner.api.get('/api/auth/me')).body.household.inviteCode;
@@ -28,6 +30,7 @@ describe('sign-up code', () => {
     expect((await request(app).get('/api/auth/config')).body).toEqual({
       signupCodeRequired: true,
       deploymentMode: 'self_hosted',
+      supportUrl: DEFAULT_SUPPORT_URL,
     });
 
     const base = { password: PASSWORD, name: 'New Cook' };
