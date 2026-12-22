@@ -106,4 +106,86 @@ describe('quick log', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't log that");
     expect(screen.getByRole('button', { name: 'Remove eggs' })).toBeInTheDocument();
   });
+
+  const usedEvent = (id: number, item_name: string, quantity: string, unit: string, cook_history_id: number, recipe_id: number | null = null) =>
+    ({ id, kind: 'used', item_name, quantity, unit, cook_history_id, recipe_id });
+  const meal = (id: number, recipe_name: string) => ({ id, recipe_name, recipe_id: null, cooked_at: new Date().toISOString() });
+  const sent = () => mocks.log.mock.calls[0][0].deductions;
+
+  it('finishes the old carton, then opens the new one, but leaves the freezer alone', async () => {
+    mocks.getAll.mockResolvedValue({ data: [
+      { ...item(2, 'Eggs', '1.00', 'count'), ingredient_id: 5 },
+      { ...item(3, 'Eggs', '12.00', 'count'), ingredient_id: 5 },
+      { ...item(4, 'Eggs', '6.00', 'count', { storage_location: 'freezer' }), ingredient_id: 5 },
+    ] });
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: 'Eggs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More Eggs' }));
+    submit();
+    await waitFor(() => expect(mocks.log).toHaveBeenCalledTimes(1));
+    expect(sent()).toEqual([{ pantry_id: 2, deduct_quantity: 1 }, { pantry_id: 3, deduct_quantity: 1 }]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Eggs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Used up all the Eggs' }));
+    submit();
+    await waitFor(() => expect(mocks.log).toHaveBeenCalledTimes(2));
+    expect(mocks.log.mock.calls[1][0].deductions).toEqual([{ pantry_id: 2, remove_lot: true }, { pantry_id: 3, remove_lot: true }]);
+  });
+
+  it('remembers bacon and the usual amount after a repeat that ran short', async () => {
+    mocks.history.mockResolvedValue({ data: [meal(12, 'Eggs and Bacon'), meal(9, 'Eggs and Bacon')] });
+    mocks.events.mockResolvedValue({ data: [
+      usedEvent(3, 'Eggs', '1.00', 'count', 12),
+      usedEvent(2, 'Eggs', '3.00', 'count', 9), usedEvent(1, 'Bacon', '0.50', 'pack', 9),
+    ] });
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: 'Eggs and Bacon' }));
+    await waitFor(() => expect(mocks.log).toHaveBeenCalled());
+    expect(sent()).toEqual([{ pantry_id: 2, deduct_quantity: 3 }, { pantry_id: 1, deduct_quantity: 0.5 }]);
+  });
+
+  it('does not start a snack at the amount a recipe used', async () => {
+    mocks.events.mockResolvedValue({ data: [usedEvent(1, 'Eggs', '8.00', 'count', 4, 77)] });
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: 'Eggs' }));
+    submit();
+    await waitFor(() => expect(mocks.log).toHaveBeenCalled());
+    expect(sent()).toEqual([{ pantry_id: 2, deduct_quantity: 1 }]);
+  });
+
+  it.each(['gal', 'unit'])('takes a quarter, not all, of 1 %s', async (unit) => {
+    mocks.getAll.mockResolvedValue({ data: [item(2, 'Eggs', '12.00', 'count'), item(6, 'Milk', '1.00', unit)] });
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: 'Milk' }));
+    submit();
+    await waitFor(() => expect(mocks.log).toHaveBeenCalled());
+    expect(sent()).toEqual([{ pantry_id: 6, deduct_quantity: 0.25 }]);
+  });
+
+  it('reports what was really taken, not what was asked for', async () => {
+    mocks.events.mockResolvedValueOnce({ data: [] }).mockResolvedValue({ data: [usedEvent(1, 'Eggs', '1.00', 'count', 70)] });
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: 'Eggs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bacon' }));
+    submit();
+    expect(await screen.findByText('Logged Eggs and Bacon. Took out 1 Eggs.')).toBeInTheDocument();
+  });
+
+  it('keeps repeats in place while picking, and shows a failed repeat above the foods', async () => {
+    mocks.history.mockResolvedValue({ data: [meal(9, 'Toast')] });
+    mocks.log.mockRejectedValue(new Error('offline'));
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: 'Toast' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.compareDocumentPosition(screen.getByRole('button', { name: 'Eggs' }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    fireEvent.click(screen.getByRole('button', { name: 'Eggs' }));
+    expect(screen.getByRole('button', { name: 'Toast' })).toBeInTheDocument();
+  });
+
+  it('picks the stocked food when a partial name is entered', async () => {
+    await show();
+    const box = screen.getByLabelText('Find or add a food');
+    fireEvent.change(box, { target: { value: 'bac' } });
+    fireEvent.submit(box.closest('form')!);
+    expect(screen.getByRole('button', { name: 'More Bacon' })).toBeInTheDocument();
+  });
 });
