@@ -144,6 +144,9 @@ const Cookbook: React.FC = () => {
         <div className={styles.heroActions}>
           <ImportBar size="large" />
           <div className={styles.heroLinks}>
+            <Link to="/log" className={styles.heroLink}>
+              <Icon name="check" size={16} /> Log what you ate, no recipe needed
+            </Link>
             <Link to="/recipes/new" className={styles.heroLink}>
               <Icon name="camera" size={16} /> Snap a cookbook page or type one in
             </Link>
