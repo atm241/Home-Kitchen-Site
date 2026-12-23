@@ -5,10 +5,13 @@ test('two eggs come out of the pantry without a recipe, repeat in one tap, and u
   await signUpViaUi(page);
   const token = await page.evaluate(() => localStorage.getItem('home_kitchen_token'));
   const headers = { Authorization: `Bearer ${token}` };
+  // The pantry stocks ingredients by id, so the ingredient comes first.
+  const created = await page.request.post('/api/ingredients', { headers, data: { name: 'eggs', category: 'Proteins' } });
+  expect(created.status()).toBe(201);
   const added = await page.request.post('/api/pantry', {
-    headers, data: { ingredient_name: 'eggs', quantity: 12, unit: 'count', category: 'Proteins', storage_location: 'fridge' },
+    headers, data: { ingredient_id: (await created.json()).id, quantity: 12, unit: 'count', storage_location: 'fridge' },
   });
-  expect(added.ok()).toBeTruthy();
+  expect(added.status()).toBe(201);
   const eggsLeft = async () => {
     const items = await (await page.request.get('/api/pantry', { headers })).json();
     return Number(items.find((i: { ingredient_name: string }) => /^eggs?$/i.test(i.ingredient_name))?.quantity);
