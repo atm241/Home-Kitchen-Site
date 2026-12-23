@@ -103,6 +103,7 @@ export const UNIT_OPTIONS: { value: string; label: string }[] = [
   { value: 'ml', label: 'Milliliter' },
   { value: 'l', label: 'Liter' },
   { value: 'count', label: 'Count' },
+  { value: 'pack', label: 'Pack' },
   { value: 'can', label: 'Can' },
   { value: 'jar', label: 'Jar' },
   { value: 'bottle', label: 'Bottle' },
@@ -160,7 +161,7 @@ export const draftFromBarcode = async (code: string): Promise<{ draft: AddItemDr
         ...EMPTY_ITEM,
         ingredient_name: product.name,
         quantity: '1',
-        unit: 'count',
+        unit: 'pack', // one package, not one egg or one slice
         category: product.category,
         expiration_date: autoExpiry,
       },

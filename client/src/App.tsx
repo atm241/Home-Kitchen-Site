@@ -16,6 +16,7 @@ import RecipeDetail from './pages/Recipes/RecipeDetail';
 import AddRecipe from './pages/Recipes/AddRecipe';
 import Pantry from './pages/Pantry/Pantry';
 import GroceryList from './pages/GroceryList/GroceryList';
+import QuickLog from './pages/QuickLog/QuickLog';
 import CookHistory from './pages/CookHistory/CookHistory';
 
 function App() {
@@ -44,6 +45,7 @@ function App() {
                     <Route path="/calendar" element={<Calendar />} />
                     <Route path="/pantry" element={<Pantry />} />
                     <Route path="/grocery" element={<GroceryList />} />
+                    <Route path="/log" element={<QuickLog />} />
                     <Route path="/history" element={<CookHistory />} />
                     <Route path="/settings/share" element={<ShareSetup />} />
                     <Route path="*" element={<Navigate to="/" replace />} />

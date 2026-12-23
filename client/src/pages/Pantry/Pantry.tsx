@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
+import { Link } from 'react-router-dom';
 import { pantryApi, ingredientsApi, groceryApi, UseItUpResult } from '../../services/api';
 import { PantryItem, Ingredient, StorageLocation } from '../../types';
 import { getWeekStartDate } from '../../utils/dateUtils';
@@ -304,6 +305,7 @@ const Pantry: React.FC = () => {
           </p>
         </div>
         <div className={styles.toolbar}>
+          <Link to="/log" className={`btn btn-secondary ${styles.toolButton}`}>Log meal</Link>
           <button
             onClick={() => setShowBarcodeScanner(true)}
             className={`btn btn-secondary ${styles.toolButton}`}

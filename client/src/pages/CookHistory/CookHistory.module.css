@@ -3,6 +3,7 @@
 .header { margin-bottom: 24px; }
 .header h1 { margin: 0 0 4px 0; }
 .subtitle { margin: 0; color: var(--muted); font-size: 15px; }
+.logLink { margin-top: 12px; }
 
 .loading { text-align: center; padding: 48px; color: var(--muted); font-size: 18px; }
 

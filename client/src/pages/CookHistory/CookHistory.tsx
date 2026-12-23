@@ -62,12 +62,16 @@ const CookHistory: React.FC = () => {
       <div className={styles.header}>
         <h1>Cook history</h1>
         <p className={styles.subtitle}>A log of every meal you've cooked</p>
+        <Link to="/log" className={`btn btn-secondary ${styles.logLink}`}>Log a meal</Link>
       </div>
 
       {history.length === 0 ? (
         <div className={styles.empty}>
           <p>No cook history yet.</p>
-          <p>Use "Mark as cooked" on a <Link to="/" className={styles.link}>recipe page</Link> to start tracking.</p>
+          <p>
+            Tap "Mark as made" on a <Link to="/" className={styles.link}>recipe page</Link>, or{' '}
+            <Link to="/log" className={styles.link}>log what you ate</Link> without one.
+          </p>
         </div>
       ) : (
         <div className={styles.historyList}>
